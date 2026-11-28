@@ -146,6 +146,7 @@ add_executable(tmux
 	win32/win32-event.c
 	win32/win32-fd.c
 	win32/win32-glob.c
+	win32/win32-path.c
 	win32/win32-process.c
 	win32/win32-pty.c
 	win32/win32-signal.c
