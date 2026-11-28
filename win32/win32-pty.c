@@ -46,6 +46,7 @@ struct pty {
 	HANDLE		 writer;
 	HANDLE		 job;
 	pid_t		 pid;
+	char		 name[32];
 	volatile LONG	 closed;	/* pseudoconsole closed */
 	volatile LONG	 detached;	/* tmux closed its fd */
 	struct pty	*next;
@@ -53,7 +54,7 @@ struct pty {
 
 static struct pty	*ptys;
 static SRWLOCK		 pty_lock = SRWLOCK_INIT;
-static u_int		 pty_next_id;
+static volatile LONG	 pty_next_id;
 
 static HRESULT	(WINAPI *pty_create)(COORD, HANDLE, HANDLE, DWORD, HPCON *);
 static HRESULT	(WINAPI *pty_resize)(HPCON, COORD);
@@ -355,14 +356,21 @@ pty_discard(struct pty *pty)
 /*
  * Make a pseudoconsole for a child about to be spawned and point the spawn
  * at it. After win32_spawn, win32_pty_started finishes (or undoes) it.
+ * The tty's name goes into the child's environment, where ttyname() finds
+ * it, so a client in the pane names itself as the pane's tty, as on Unix.
  */
 struct pty *
-win32_pty_prepare(const struct winsize *ws, struct win32_spawn *sp)
+win32_pty_prepare(const struct winsize *ws, struct win32_spawn *sp,
+    struct environ *env)
 {
 	struct pty	*pty;
 
 	if ((pty = pty_open(ws)) == NULL)
 		return (NULL);
+	/* Unique across servers, as a pty's name is across the system. */
+	snprintf(pty->name, sizeof pty->name, "/dev/conpty%lu.%ld",
+	    GetCurrentProcessId(), InterlockedIncrement(&pty_next_id));
+	environ_set(env, WIN32_TTY_ENV, 0, "%s", pty->name);
 	sp->console = pty->console;
 	sp->job = (void **)&pty->job;
 	sp->exited = pty_exited;
@@ -379,7 +387,7 @@ win32_pty_started(struct pty *pty, pid_t pid, char *tty, size_t ttysize)
 		return (-1);
 	}
 	pty->pid = pid;
-	snprintf(tty, ttysize, "conpty%u", pty_next_id++);
+	strlcpy(tty, pty->name, ttysize);
 	pty_start(pty);
 	return (pty->fd);
 }
@@ -403,7 +411,7 @@ win32_spawn_pane(struct window_pane *wp, struct environ *env,
 	pid_t			  pid;
 
 	memset(&sp, 0, sizeof sp);
-	if ((pty = win32_pty_prepare(ws, &sp)) == NULL)
+	if ((pty = win32_pty_prepare(ws, &sp, env)) == NULL)
 		return (-1);
 	if (cwd != NULL)
 		environ_set(env, "PWD", 0, "%s", cwd);
