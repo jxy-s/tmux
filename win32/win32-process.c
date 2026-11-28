@@ -674,6 +674,8 @@ win32_spawn(const struct win32_spawn *sp)
 	wchar_t				*wfile, *wline, *wcwd = NULL;
 	wchar_t				*wenv = NULL;
 	char				*file, *line, cwdbuf[PATH_MAX];
+	char				 host[256];
+	wchar_t				*wtitle = NULL;
 	u_int				 i, nlist = 0;
 	DWORD				 flags;
 	struct child			*c;
@@ -717,6 +719,15 @@ win32_spawn(const struct win32_spawn *sp)
 		    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, sp->console,
 		    sizeof(HPCON), NULL, NULL);
 		inherit = FALSE;
+		/*
+		 * ConPTY announces the console's title when it starts, by
+		 * default the program's path; a pane's default title is the
+		 * host name (window.c), so start with that instead.
+		 */
+		if (gethostname(host, sizeof host) == 0) {
+			wtitle = process_wide(host);
+			si.StartupInfo.lpTitle = wtitle;
+		}
 		flags = 0;
 	} else {
 		si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -760,6 +771,7 @@ win32_spawn(const struct win32_spawn *sp)
 	free(wfile);
 	free(wcwd);
 	free(wenv);
+	free(wtitle);
 	for (i = 0; i < 3; i++) {
 		if (std[i] != NULL)
 			CloseHandle(std[i]);
