@@ -106,7 +106,18 @@ typedef int		 socklen_t_unused;
 #define fseeko		_fseeki64
 #define ftello		_ftelli64
 
+/*
+ * The CRT's setvbuf rejects a zero size and treats _IOLBF as full
+ * buffering; line-buffered streams become unbuffered so output is never
+ * held back.
+ */
+#define setvbuf(f, buf, mode, size) win32_setvbuf(f, buf, mode, size)
+int	 win32_setvbuf(FILE *, char *, int, size_t);
+
 char	*realpath(const char *, char *);
+const char *win32_login_shell(void);
+int	 win32_path_absolute(const char *);
+void	 win32_slashes(char *);
 char	*ctime_r(const time_t *, char *);
 int	 getpagesize(void);
 
@@ -138,11 +149,27 @@ time_t		 timegm(struct tm *);
 extern char **environ;
 
 /*
- * struct stat and stat() map to the CRT's 64-bit variants, which keep the
- * POSIX field names.
+ * struct stat with POSIX-sized ids (the CRT's has short st_uid, too small
+ * for the SID ids). One macro renames both the tag and the function, which
+ * fill ownership and permissions from the file's security descriptor.
  */
-#define stat		_stat64
-#define fstat		_fstat64
+#define stat		win32_stat
+#define fstat		win32_fstat
+struct win32_stat {
+	dev_t	st_dev;
+	ino_t	st_ino;
+	mode_t	st_mode;
+	nlink_t	st_nlink;
+	uid_t	st_uid;
+	gid_t	st_gid;
+	dev_t	st_rdev;
+	off_t	st_size;
+	time_t	st_atime;
+	time_t	st_mtime;
+	time_t	st_ctime;
+};
+int	 win32_stat(const char *, struct win32_stat *);
+int	 win32_fstat(int, struct win32_stat *);
 
 /* Mode bits; the CRT has only the owner read/write/exec ones. */
 #define S_IFMT		_S_IFMT

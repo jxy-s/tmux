@@ -107,7 +107,11 @@ struct winlink;
 #endif
 
 /* Is this an absolute path? */
+#ifdef _WIN32
+#define PATH_IS_ABSOLUTE(path) win32_path_absolute(path)
+#else
 #define PATH_IS_ABSOLUTE(path) (*(path) == '/')
+#endif
 
 /* Minimum and maximum layout cell size, NOT including border lines. */
 #define PANE_MINIMUM 1
