@@ -505,31 +505,161 @@ process_env_block(struct environ *env)
 	return (block);
 }
 
-/* An inheritable duplicate of a tmux fd's handle, or of NUL for -1. */
-static HANDLE
-process_std_handle(int fd, int output)
-{
-	HANDLE			h, dup;
-	SECURITY_ATTRIBUTES	sa;
+/*
+ * A child never gets a socket as a standard handle: MSYS programs cannot
+ * read one. A socket fd becomes an anonymous pipe, with a thread here
+ * copying between it and a duplicate of the socket (the caller closes its
+ * own copy once the child is started, as after fork).
+ */
+struct process_pipe {
+	HANDLE		 pipe;		/* our end */
+	SOCKET		 s;
+	int		 output;	/* child writes, we send */
+	volatile LONG	*refs;		/* threads sharing s */
+};
 
-	if (fd == -1) {
-		memset(&sa, 0, sizeof sa);
-		sa.nLength = sizeof sa;
-		sa.bInheritHandle = TRUE;
-		return (CreateFileW(L"NUL", GENERIC_READ|GENERIC_WRITE,
-		    FILE_SHARE_READ|FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0,
-		    NULL));
+static DWORD WINAPI
+process_pipe_thread(void *arg)
+{
+	struct process_pipe	*pp = arg;
+	char			 buf[16384];
+	DWORD			 n, written;
+	int			 len, off;
+
+	if (pp->output) {
+		while (ReadFile(pp->pipe, buf, sizeof buf, &n, NULL) && n != 0) {
+			for (off = 0; off < (int)n; off += len) {
+				len = send(pp->s, buf + off, n - off, 0);
+				if (len <= 0)
+					goto out;
+			}
+		}
+		shutdown(pp->s, SD_SEND);
+	} else {
+		while ((len = recv(pp->s, buf, sizeof buf, 0)) > 0) {
+			for (off = 0; off < len; off += written) {
+				if (!WriteFile(pp->pipe, buf + off, len - off,
+				    &written, NULL))
+					goto out;
+			}
+		}
 	}
-	if (win32_fd_is_socket(fd))
-		h = (HANDLE)(SOCKET)fd;
-	else
-		h = (HANDLE)_get_osfhandle(fd);
-	if (h == INVALID_HANDLE_VALUE)
-		return (INVALID_HANDLE_VALUE);
-	if (!DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &dup,
-	    0, TRUE, DUPLICATE_SAME_ACCESS))
-		return (INVALID_HANDLE_VALUE);
-	return (dup);
+out:
+	CloseHandle(pp->pipe);
+	if (InterlockedDecrement(pp->refs) == 0) {
+		closesocket(pp->s);
+		free((void *)pp->refs);
+	}
+	free(pp);
+	return (0);
+}
+
+/*
+ * Inheritable standard handles for the child: NUL for -1, a duplicate of a
+ * CRT fd's handle, or a pipe bridged to a socket. The threads start only
+ * once the child exists (process_std_start).
+ */
+static int
+process_std_handles(const int fds[3], HANDLE std[3],
+    struct process_pipe *pipes[3])
+{
+	SECURITY_ATTRIBUTES	 sa;
+	HANDLE			 h, ours, theirs;
+	SOCKET			 s = INVALID_SOCKET;
+	volatile LONG		*refs = NULL;
+	int			 i;
+
+	memset(&sa, 0, sizeof sa);
+	sa.nLength = sizeof sa;
+	sa.bInheritHandle = TRUE;
+	for (i = 0; i < 3; i++) {
+		std[i] = NULL;
+		pipes[i] = NULL;
+	}
+	for (i = 0; i < 3; i++) {
+		if (fds[i] == -1) {
+			std[i] = CreateFileW(L"NUL", GENERIC_READ|GENERIC_WRITE,
+			    FILE_SHARE_READ|FILE_SHARE_WRITE, &sa,
+			    OPEN_EXISTING, 0, NULL);
+			continue;
+		}
+		if (!win32_fd_is_socket(fds[i])) {
+			h = (HANDLE)_get_osfhandle(fds[i]);
+			if (h == INVALID_HANDLE_VALUE ||
+			    !DuplicateHandle(GetCurrentProcess(), h,
+			    GetCurrentProcess(), &std[i], 0, TRUE,
+			    DUPLICATE_SAME_ACCESS))
+				std[i] = INVALID_HANDLE_VALUE;
+			continue;
+		}
+		if (i == 2 && fds[2] == fds[1] && std[1] != NULL) {
+			/* stderr shares stdout's pipe. */
+			DuplicateHandle(GetCurrentProcess(), std[1],
+			    GetCurrentProcess(), &std[2], 0, TRUE,
+			    DUPLICATE_SAME_ACCESS);
+			continue;
+		}
+		if (s == INVALID_SOCKET || (i > 0 && fds[i] != fds[0])) {
+			if (!DuplicateHandle(GetCurrentProcess(),
+			    (HANDLE)(SOCKET)fds[i], GetCurrentProcess(),
+			    (HANDLE *)&s, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+				std[i] = INVALID_HANDLE_VALUE;
+				continue;
+			}
+			refs = xcalloc(1, sizeof *refs);
+		}
+		if (i == 0) {
+			if (!CreatePipe(&theirs, &ours, &sa, 0)) {
+				std[i] = INVALID_HANDLE_VALUE;
+				continue;
+			}
+		} else {
+			if (!CreatePipe(&ours, &theirs, &sa, 0)) {
+				std[i] = INVALID_HANDLE_VALUE;
+				continue;
+			}
+		}
+		SetHandleInformation(ours, HANDLE_FLAG_INHERIT, 0);
+		std[i] = theirs;
+		pipes[i] = xcalloc(1, sizeof *pipes[i]);
+		pipes[i]->pipe = ours;
+		pipes[i]->s = s;
+		pipes[i]->output = (i != 0);
+		pipes[i]->refs = refs;
+		InterlockedIncrement(refs);
+	}
+	for (i = 0; i < 3; i++) {
+		if (std[i] == INVALID_HANDLE_VALUE)
+			return (-1);
+	}
+	return (0);
+}
+
+/* Start the copying threads, or undo the pipes if the child failed. */
+static void
+process_std_start(struct process_pipe *pipes[3], int ok)
+{
+	HANDLE	h;
+	int	i;
+
+	for (i = 0; i < 3; i++) {
+		if (pipes[i] == NULL)
+			continue;
+		if (ok) {
+			h = CreateThread(NULL, 0, process_pipe_thread, pipes[i],
+			    0, NULL);
+			if (h != NULL) {
+				CloseHandle(h);
+				continue;
+			}
+		}
+		CloseHandle(pipes[i]->pipe);
+		if (InterlockedDecrement(pipes[i]->refs) == 0) {
+			closesocket(pipes[i]->s);
+			free((void *)pipes[i]->refs);
+		}
+		free(pipes[i]);
+	}
 }
 
 pid_t
@@ -539,6 +669,7 @@ win32_spawn(const struct win32_spawn *sp)
 	PROCESS_INFORMATION		 pi;
 	SIZE_T				 size = 0;
 	HANDLE				 std[3] = { NULL, NULL, NULL }, list[3];
+	struct process_pipe		*pipes[3] = { NULL, NULL, NULL };
 	HANDLE				 job;
 	wchar_t				*wfile, *wline, *wcwd = NULL;
 	wchar_t				*wenv = NULL;
@@ -554,19 +685,19 @@ win32_spawn(const struct win32_spawn *sp)
 		errno = ENOENT;
 		return (-1);
 	}
-	for (i = 0; sp->console == NULL && i < 3; i++) {
-		std[i] = process_std_handle(sp->fds[i], i != 0);
-		if (std[i] == INVALID_HANDLE_VALUE) {
-			while (i-- > 0)
+	if (sp->console == NULL &&
+	    process_std_handles(sp->fds, std, pipes) != 0) {
+		for (i = 0; i < 3; i++) {
+			if (std[i] != NULL && std[i] != INVALID_HANDLE_VALUE)
 				CloseHandle(std[i]);
-			free(file);
-			errno = EBADF;
-			return (-1);
 		}
-		if (nlist == 0 || (std[i] != list[0] && (nlist < 2 ||
-		    std[i] != list[1])))
-			list[nlist++] = std[i];
+		process_std_start(pipes, 0);
+		free(file);
+		errno = EBADF;
+		return (-1);
 	}
+	for (i = 0; sp->console == NULL && i < 3; i++)
+		list[nlist++] = std[i];
 
 	job = CreateJobObjectW(NULL, NULL);
 
@@ -633,6 +764,7 @@ win32_spawn(const struct win32_spawn *sp)
 		if (std[i] != NULL)
 			CloseHandle(std[i]);
 	}
+	process_std_start(pipes, ok);
 	if (!ok) {
 		if (job != NULL)
 			CloseHandle(job);
