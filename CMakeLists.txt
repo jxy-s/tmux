@@ -107,7 +107,32 @@ FetchContent_Declare(utf8proc
 	EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(utf8proc)
 
-foreach(_dep event_core_static utf8proc)
+# TRE for POSIX regex. It has no CMake build: populate only, then build the
+# library sources listed in its lib/Makefile.am.
+FetchContent_Declare(tre
+	URL https://github.com/laurikari/tre/archive/refs/tags/v0.9.0.tar.gz
+	URL_HASH SHA256=5b7e5a730f041c6b0dab8f66576cda917577ec06bb393f156b169c51bca170d1
+	DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+	SOURCE_SUBDIR no-cmake)
+FetchContent_MakeAvailable(tre)
+configure_file("${CMAKE_SOURCE_DIR}/win32/tre/tre-config.h"
+	"${tre_SOURCE_DIR}/local_includes/tre-config.h" COPYONLY)
+add_library(tre STATIC
+	${tre_SOURCE_DIR}/lib/regcomp.c
+	${tre_SOURCE_DIR}/lib/regerror.c
+	${tre_SOURCE_DIR}/lib/regexec.c
+	${tre_SOURCE_DIR}/lib/tre-ast.c
+	${tre_SOURCE_DIR}/lib/tre-compile.c
+	${tre_SOURCE_DIR}/lib/tre-match-backtrack.c
+	${tre_SOURCE_DIR}/lib/tre-match-parallel.c
+	${tre_SOURCE_DIR}/lib/tre-mem.c
+	${tre_SOURCE_DIR}/lib/tre-parse.c
+	${tre_SOURCE_DIR}/lib/tre-stack.c)
+target_include_directories(tre PRIVATE "${CMAKE_SOURCE_DIR}/win32/tre")
+target_include_directories(tre PUBLIC "${tre_SOURCE_DIR}/local_includes")
+target_compile_definitions(tre PRIVATE HAVE_CONFIG_H _CRT_SECURE_NO_WARNINGS)
+
+foreach(_dep event_core_static utf8proc tre)
 	target_compile_options(${_dep} PRIVATE -w)
 endforeach()
 
@@ -160,10 +185,15 @@ target_compile_options(tmux PRIVATE
 target_link_libraries(tmux PRIVATE
 	event_core_static
 	utf8proc
+	tre
 	ws2_32
 	advapi32
 	userenv
 	ntdll
 )
+
+add_executable(regex-check EXCLUDE_FROM_ALL win32/test/regex-check.c)
+target_include_directories(regex-check PRIVATE "${CMAKE_SOURCE_DIR}/win32/include")
+target_link_libraries(regex-check PRIVATE tre)
 
 file(WRITE "${CMAKE_BINARY_DIR}/.gitignore" "*\n")
