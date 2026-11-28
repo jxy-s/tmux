@@ -54,6 +54,7 @@ static int	daemon_replaying;
 static SOCKET	daemon_socket = INVALID_SOCKET;
 static HANDLE	daemon_ready;
 static int	daemon_last_pair = -1;
+static int	daemon_last_parent = -1;
 
 static BOOL	daemon_create(HANDLE[3], PROCESS_INFORMATION *);
 
@@ -124,6 +125,7 @@ win32_daemon_socketpair(int fds[2])
 void
 win32_daemon_pair(int fds[2])
 {
+	daemon_last_parent = fds[0];
 	daemon_last_pair = fds[1];
 }
 
@@ -247,6 +249,7 @@ fork(void)
 		goto fail;
 	}
 
+	win32_fdpass_peer(daemon_last_parent, pid);
 	wait[0] = ready;
 	wait[1] = OpenProcess(SYNCHRONIZE, FALSE, pid);
 	if (wait[1] != NULL) {
