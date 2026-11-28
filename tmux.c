@@ -206,7 +206,11 @@ check_socket_path(const char *path, char **cause)
 {
 	char	*copy, *next, *tmp;
 
+#ifdef _WIN32
+	if (!win32_path_absolute(path)) {
+#else
 	if (*path != '/') {
+#endif
 		xasprintf(cause, "socket directory %s is not an absolute path",
 		    path);
 		return (0);
