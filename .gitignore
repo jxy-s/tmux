@@ -5,6 +5,7 @@
 *.patch
 *.swp
 *~
+.claude/
 .deps/
 .dirstamp
 .serena/
