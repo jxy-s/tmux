@@ -86,7 +86,7 @@ win32_signal_event_set(struct event *ev, int signo, short events,
 	if (se == NULL) {
 		se = xcalloc(1, sizeof *se);
 		se->ev = ev;
-		if (win32_socketpair(AF_UNIX, SOCK_STREAM, 0, se->fds) != 0)
+		if (win32_socketpair(se->fds) != 0)
 			fatal("socketpair failed");
 		setblocking(se->fds[0], 0);
 		setblocking(se->fds[1], 0);
