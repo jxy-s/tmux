@@ -19,7 +19,9 @@
  * component may hold *, ? or [...]; such a component is matched against
  * the directory's entries with fnmatch, case-insensitively as the file
  * system compares names, with a leading dot only matched explicitly.
- * Separators are forward slashes; backslash escapes, as in POSIX.
+ * Separators are forward slashes; backslash escapes, as in POSIX. Results
+ * keep the pattern's form (an MSYS-style /tmp stays /tmp); only the file
+ * system calls see the native path.
  */
 
 #include <sys/types.h>
@@ -55,6 +57,15 @@ glob_literal(const char *s, size_t len)
 	return (out);
 }
 
+static int
+glob_exists(const char *path)
+{
+	char	buf[PATH_MAX];
+
+	return (GetFileAttributesA(win32_path(path, buf, sizeof buf)) !=
+	    INVALID_FILE_ATTRIBUTES);
+}
+
 static void
 glob_add(glob_t *g, const char *path)
 {
@@ -73,8 +84,8 @@ glob_expand(glob_t *g, const char *base, const char *rest)
 {
 	WIN32_FIND_DATAW	 fd;
 	HANDLE			 h;
-	const char		*end, *next;
-	char			*component, *search, *name, *path;
+	const char		*end, *next, *native;
+	char			*component, *search, *name, *path, buf[PATH_MAX];
 	wchar_t			*wsearch;
 	size_t			 len;
 	int			 n;
@@ -82,8 +93,7 @@ glob_expand(glob_t *g, const char *base, const char *rest)
 	while (*rest == '/')
 		rest++;
 	if (*rest == '\0') {
-		if (*base != '\0' &&
-		    GetFileAttributesA(base) != INVALID_FILE_ATTRIBUTES)
+		if (*base != '\0' && glob_exists(base))
 			glob_add(g, base);
 		return;
 	}
@@ -99,7 +109,7 @@ glob_expand(glob_t *g, const char *base, const char *rest)
 		xasprintf(&path, "%s%s%s", base, name, *next == '/' ? "/" : "");
 		free(name);
 		if (*next == '\0') {
-			if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES)
+			if (glob_exists(path))
 				glob_add(g, path);
 		} else
 			glob_expand(g, path, next);
@@ -109,9 +119,10 @@ glob_expand(glob_t *g, const char *base, const char *rest)
 	}
 
 	xasprintf(&search, "%s*", *base == '\0' ? "./" : base);
-	n = MultiByteToWideChar(CP_UTF8, 0, search, -1, NULL, 0);
+	native = win32_path(search, buf, sizeof buf);
+	n = MultiByteToWideChar(CP_UTF8, 0, native, -1, NULL, 0);
 	wsearch = xcalloc(n, sizeof *wsearch);
-	MultiByteToWideChar(CP_UTF8, 0, search, -1, wsearch, n);
+	MultiByteToWideChar(CP_UTF8, 0, native, -1, wsearch, n);
 	free(search);
 	h = FindFirstFileW(wsearch, &fd);
 	free(wsearch);
