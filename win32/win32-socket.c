@@ -102,8 +102,8 @@ win32_accept(int fd, struct sockaddr *sa, socklen_t *len)
 	return (win32_fd_socket(s));
 }
 
-int
-win32_connect(int fd, const struct sockaddr *sa, socklen_t len)
+static int
+socket_connect(int fd, const struct sockaddr *sa, socklen_t len)
 {
 	struct sockaddr_un	copy;
 
@@ -112,6 +112,16 @@ win32_connect(int fd, const struct sockaddr *sa, socklen_t len)
 		return (-1);
 	}
 	return (0);
+}
+
+int
+win32_connect(int fd, const struct sockaddr *sa, socklen_t len)
+{
+	if (win32_daemon_replaying()) {
+		errno = ECONNREFUSED;
+		return (-1);
+	}
+	return (socket_connect(fd, sa, len));
 }
 
 int
@@ -133,6 +143,7 @@ win32_listen(int fd, int backlog)
 		win32_set_errno_wsa();
 		return (-1);
 	}
+	win32_daemon_listened();
 	return (0);
 }
 
@@ -148,10 +159,12 @@ win32_shutdown(int fd, int how)
 
 /*
  * Winsock has no socketpair. Connect two AF_UNIX stream sockets through a
- * listener on a private path that is removed straight away.
+ * listener on a private path that is removed straight away. This is the
+ * plain version for win32/ code; upstream's calls go through socketpair()
+ * below, which server start by replay (win32-daemon.c) watches.
  */
 int
-socketpair(int domain, int type, int protocol, int fds[2])
+win32_socketpair(int domain, int type, int protocol, int fds[2])
 {
 	static volatile LONG	 counter;
 	struct sockaddr_un	 sa;
@@ -184,11 +197,13 @@ socketpair(int domain, int type, int protocol, int fds[2])
 		goto fail;
 	if (win32_bind(listener, (struct sockaddr *)&sa, sizeof sa) != 0)
 		goto fail;
-	if (win32_listen(listener, 1) != 0)
+	if (listen((SOCKET)listener, 1) != 0) {
+		win32_set_errno_wsa();
 		goto fail;
+	}
 	if ((fds[0] = win32_socket(AF_UNIX, SOCK_STREAM, 0)) == -1)
 		goto fail;
-	if (win32_connect(fds[0], (struct sockaddr *)&sa, sizeof sa) != 0)
+	if (socket_connect(fds[0], (struct sockaddr *)&sa, sizeof sa) != 0)
 		goto fail;
 	if ((fds[1] = win32_accept(listener, NULL, NULL)) == -1)
 		goto fail;
@@ -207,6 +222,17 @@ fail:
 	fds[0] = fds[1] = -1;
 	errno = saved;
 	return (-1);
+}
+
+int
+socketpair(int domain, int type, int protocol, int fds[2])
+{
+	if (win32_daemon_replaying())
+		return (win32_daemon_socketpair(fds));
+	if (win32_socketpair(domain, type, protocol, fds) != 0)
+		return (-1);
+	win32_daemon_pair(fds);
+	return (0);
 }
 
 /*
