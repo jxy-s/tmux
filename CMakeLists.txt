@@ -142,6 +142,7 @@ add_executable(tmux
 	win32/osdep-win32.c
 	win32/win32-compat.c
 	win32/win32-stubs.c
+	win32/win32-terminfo.c
 )
 
 target_include_directories(tmux PRIVATE
@@ -195,5 +196,14 @@ target_link_libraries(tmux PRIVATE
 add_executable(regex-check EXCLUDE_FROM_ALL win32/test/regex-check.c)
 target_include_directories(regex-check PRIVATE "${CMAKE_SOURCE_DIR}/win32/include")
 target_link_libraries(regex-check PRIVATE tre)
+
+add_executable(terminfo-check EXCLUDE_FROM_ALL
+	win32/test/terminfo-check.c
+	win32/win32-terminfo.c)
+target_include_directories(terminfo-check PRIVATE
+	$<TARGET_PROPERTY:tmux,INCLUDE_DIRECTORIES>)
+target_compile_options(terminfo-check PRIVATE
+	/FI${CMAKE_SOURCE_DIR}/win32/win32-platform.h)
+target_link_libraries(terminfo-check PRIVATE ws2_32)
 
 file(WRITE "${CMAKE_BINARY_DIR}/.gitignore" "*\n")
