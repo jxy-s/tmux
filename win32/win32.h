@@ -19,6 +19,12 @@
 
 /* Internal interfaces between the win32/ units. */
 
+/* win32-daemon.c */
+int	 win32_daemon_replaying(void);
+int	 win32_daemon_socketpair(int[2]);
+void	 win32_daemon_pair(int[2]);
+void	 win32_daemon_listened(void);
+
 /* win32-error.c */
 void	 win32_set_errno_win(void);
 void	 win32_set_errno_wsa(void);
@@ -39,6 +45,9 @@ void	 win32_bridge_close(int);
 void	 win32_signal_event_set(struct event *, int, short,
 	     void (*)(int, short, void *), void *);
 void	 win32_signal_deliver(int);
+
+/* win32-socket.c */
+int	 win32_socketpair(int, int, int, int[2]);
 
 /* win32-user.c */
 uid_t	 win32_sid_id(PSID);
