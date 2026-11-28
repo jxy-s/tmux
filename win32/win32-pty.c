@@ -353,6 +353,38 @@ pty_discard(struct pty *pty)
 }
 
 /*
+ * Make a pseudoconsole for a child about to be spawned and point the spawn
+ * at it. After win32_spawn, win32_pty_started finishes (or undoes) it.
+ */
+struct pty *
+win32_pty_prepare(const struct winsize *ws, struct win32_spawn *sp)
+{
+	struct pty	*pty;
+
+	if ((pty = pty_open(ws)) == NULL)
+		return (NULL);
+	sp->console = pty->console;
+	sp->job = (void **)&pty->job;
+	sp->exited = pty_exited;
+	sp->exited_arg = pty;
+	return (pty);
+}
+
+/* Returns the master fd, naming the tty, or -1 if the spawn failed. */
+int
+win32_pty_started(struct pty *pty, pid_t pid, char *tty, size_t ttysize)
+{
+	if (pid == -1) {
+		pty_discard(pty);
+		return (-1);
+	}
+	pty->pid = pid;
+	snprintf(tty, ttysize, "conpty%u", pty_next_id++);
+	pty_start(pty);
+	return (pty->fd);
+}
+
+/*
  * The fork-and-exec in spawn_pane: run the pane's command on a new
  * pseudoconsole. The process has already changed to the pane's directory
  * (spawn.c does that around fdforkpty), so the child inherits it; PWD is
@@ -370,7 +402,8 @@ win32_spawn_pane(struct window_pane *wp, struct environ *env,
 	char			**argvp = NULL, *argv0 = NULL;
 	pid_t			  pid;
 
-	if ((pty = pty_open(ws)) == NULL)
+	memset(&sp, 0, sizeof sp);
+	if ((pty = win32_pty_prepare(ws, &sp)) == NULL)
 		return (-1);
 	if (cwd != NULL)
 		environ_set(env, "PWD", 0, "%s", cwd);
@@ -380,13 +413,7 @@ win32_spawn_pane(struct window_pane *wp, struct environ *env,
 	 */
 	if (environ_find(env, "CHERE_INVOKING") == NULL)
 		environ_set(env, "CHERE_INVOKING", 0, "1");
-
-	memset(&sp, 0, sizeof sp);
 	sp.env = env;
-	sp.console = pty->console;
-	sp.job = (void **)&pty->job;
-	sp.exited = pty_exited;
-	sp.exited_arg = pty;
 
 	cp = strrchr(wp->shell, '/');
 	if (cp == NULL || cp[1] == '\0')
@@ -415,13 +442,6 @@ win32_spawn_pane(struct window_pane *wp, struct environ *env,
 	if (argvp != NULL)
 		cmd_free_argv(wp->argc, argvp);
 	free(argv0);
-	if (pid == -1) {
-		pty_discard(pty);
-		return (-1);
-	}
-	pty->pid = pid;
-	wp->fd = pty->fd;
-	snprintf(wp->tty, sizeof wp->tty, "conpty%u", pty_next_id++);
-	pty_start(pty);
+	wp->fd = win32_pty_started(pty, pid, wp->tty, sizeof wp->tty);
 	return (pid);
 }
