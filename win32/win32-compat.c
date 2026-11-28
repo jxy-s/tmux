@@ -829,3 +829,181 @@ void
 closefrom(int lowfd)
 {
 }
+
+/*
+ * glibc's padding and case flags on one conversion's text: - drops the
+ * padding of a number, _ pads it with spaces, 0 with zeros, ^ upper-cases,
+ * # swaps case (upper for names, lower for %p and %Z).
+ */
+static void
+strftime_flag(char *text, int flag, int conv)
+{
+	static const char	 numeric[] = "CdegGHIjklmMsSuUVwWyY";
+	char			*cp;
+	size_t			 i;
+
+	if (strchr(numeric, conv) != NULL) {
+		cp = text;
+		while ((*cp == '0' || *cp == ' ') && cp[1] != '\0')
+			cp++;
+		for (i = 0; flag != '-' && text + i < cp; i++)
+			text[i] = (flag == '0') ? '0' : ' ';
+		if (flag == '-')
+			memmove(text, cp, strlen(cp) + 1);
+		return;
+	}
+	if (flag == '^' || (flag == '#' && strchr("aAbBh", conv) != NULL)) {
+		for (cp = text; *cp != '\0'; cp++)
+			*cp = toupper((u_char)*cp);
+	} else if (flag == '#' && (conv == 'p' || conv == 'Z')) {
+		for (cp = text; *cp != '\0'; cp++)
+			*cp = tolower((u_char)*cp);
+	}
+}
+
+#undef strftime
+size_t
+win32_strftime(char *s, size_t max, const char *fmt, const struct tm *tm)
+{
+	static const char	 known[] = "aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYzZ%";
+	struct tm		 copy;
+	char			*out, one[4], text[128], *tp;
+	const char		*cp;
+	size_t			 len = 0, size, n;
+	int			 hour, flag;
+
+	/* Each conversion grows to at most this much. */
+	size = strlen(fmt) * 4 + 64;
+	out = xmalloc(size);
+	for (cp = fmt; *cp != '\0'; cp++) {
+		if (len + 32 >= size) {
+			size *= 2;
+			out = xrealloc(out, size);
+		}
+		if (*cp != '%') {
+			out[len++] = *cp;
+			continue;
+		}
+		if (cp[1] == '\0') {
+			memcpy(out + len, "%%", 2);
+			len += 2;
+			continue;
+		}
+		cp++;
+		flag = 0;
+		if (strchr("-_0^#", *cp) != NULL && cp[1] != '\0')
+			flag = *cp++;
+		if ((*cp == 'E' || *cp == 'O') && cp[1] != '\0')
+			cp++;
+		if (flag != 0 && *cp != '%') {
+			snprintf(one, sizeof one, "%%%c", *cp);
+			if (win32_strftime(text, sizeof text, one, tm) == 0)
+				*text = '\0';
+			strftime_flag(text, flag, *cp);
+			for (tp = text; *tp != '\0'; tp++) {
+				if (len + 32 >= size) {
+					size *= 2;
+					out = xrealloc(out, size);
+				}
+				if (*tp == '%')
+					out[len++] = '%';
+				out[len++] = *tp;
+			}
+			continue;
+		}
+		hour = tm->tm_hour % 12 == 0 ? 12 : tm->tm_hour % 12;
+		switch (*cp) {
+		case 's':
+			copy = *tm;
+			len += snprintf(out + len, size - len, "%lld",
+			    (long long)mktime(&copy));
+			break;
+		case 'k':
+			len += snprintf(out + len, size - len, "%2d",
+			    tm->tm_hour);
+			break;
+		case 'l':
+			len += snprintf(out + len, size - len, "%2d", hour);
+			break;
+		case 'P':
+			len += snprintf(out + len, size - len, "%s",
+			    tm->tm_hour < 12 ? "am" : "pm");
+			break;
+		default:
+			if (strchr(known, *cp) != NULL) {
+				out[len++] = '%';
+				out[len++] = *cp;
+			} else {
+				memcpy(out + len, "%%", 2);
+				len += 2;
+				out[len++] = *cp;
+			}
+			break;
+		}
+	}
+	out[len] = '\0';
+	n = strftime(s, max, out, tm);
+	free(out);
+	return (n);
+}
+
+static void
+qsort_merge(char *base, char *tmp, size_t n, size_t size,
+    int (*cmp)(const void *, const void *))
+{
+	size_t	 half, i, j, k;
+	char	*a, *b;
+
+	if (n < 2)
+		return;
+	if (n <= 8) {
+		/* Insertion sort: stable, and cheap for short runs. */
+		for (i = 1; i < n; i++) {
+			memcpy(tmp, base + i * size, size);
+			for (j = i; j > 0 &&
+			    cmp(base + (j - 1) * size, tmp) > 0; j--)
+				memcpy(base + j * size, base + (j - 1) * size, size);
+			memcpy(base + j * size, tmp, size);
+		}
+		return;
+	}
+	half = n / 2;
+	qsort_merge(base, tmp, half, size, cmp);
+	qsort_merge(base + half * size, tmp, n - half, size, cmp);
+
+	memcpy(tmp, base, half * size);
+	a = tmp;
+	b = base + half * size;
+	i = 0;
+	j = half;
+	k = 0;
+	while (i < half && j < n) {
+		/* Ties take the left run first, which keeps the sort stable. */
+		if (cmp(b, a) < 0) {
+			memmove(base + k * size, b, size);
+			b += size;
+			j++;
+		} else {
+			memcpy(base + k * size, a, size);
+			a += size;
+			i++;
+		}
+		k++;
+	}
+	if (i < half)
+		memcpy(base + k * size, a, (half - i) * size);
+}
+
+#undef qsort
+void
+win32_qsort(void *base, size_t n, size_t size,
+    int (*cmp)(const void *, const void *))
+{
+	char	*tmp;
+
+	if (n < 2 || size == 0)
+		return;
+	tmp = xmalloc((n / 2 + 1) * size);
+	qsort_merge(base, tmp, n, size, cmp);
+	free(tmp);
+}
