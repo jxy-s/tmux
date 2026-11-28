@@ -49,6 +49,10 @@ compat_init(void)
 {
 	environ = _environ;
 	_set_invalid_parameter_handler(win32_ignore_parameter);
+	/* Unix has no text mode: no CRLF translation on the standard fds. */
+	_setmode(STDIN_FILENO, _O_BINARY);
+	_setmode(STDOUT_FILENO, _O_BINARY);
+	_setmode(STDERR_FILENO, _O_BINARY);
 #ifdef _DEBUG
 	_CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
 	_CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
