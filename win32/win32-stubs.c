@@ -21,7 +21,6 @@
 
 #include <sys/types.h>
 
-#include <glob.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -36,18 +35,6 @@ stub_enosys(void)
 }
 
 /* Processes and signals. */
-
-pid_t
-fork(void)
-{
-	return (stub_enosys());
-}
-
-int
-daemon(int nochdir, int noclose)
-{
-	return (stub_enosys());
-}
 
 void
 closefrom(int lowfd)
@@ -128,19 +115,4 @@ cfsetospeed(struct termios *tio, speed_t speed)
 {
 	tio->c_ospeed = speed;
 	return (0);
-}
-
-/* Paths and files. */
-
-int
-glob(const char *pattern, int flags, int (*errfunc)(const char *, int),
-    glob_t *g)
-{
-	memset(g, 0, sizeof *g);
-	return (GLOB_NOMATCH);
-}
-
-void
-globfree(glob_t *g)
-{
 }
