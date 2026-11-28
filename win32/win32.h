@@ -41,13 +41,19 @@ int	 win32_fd_nonblocking(int);
 /* win32-event.c */
 void	 win32_bridge_close(int);
 
+/* win32-pty.c */
+int	 win32_pty_is(int);
+int	 win32_pty_resize(int, const struct winsize *);
+void	 win32_pty_close(int);
+HANDLE	 win32_pty_job(int);
+
 /* win32-signal.c */
 void	 win32_signal_event_set(struct event *, int, short,
 	     void (*)(int, short, void *), void *);
 void	 win32_signal_deliver(int);
 
 /* win32-socket.c */
-int	 win32_socketpair(int, int, int, int[2]);
+int	 win32_socketpair(int[2]);
 
 /* win32-user.c */
 uid_t	 win32_sid_id(PSID);
