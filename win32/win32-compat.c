@@ -474,6 +474,7 @@ open(const char *path, int flags, ...)
 {
 	va_list	ap;
 	int	mode = 0, crtflags, fd;
+	char	buf[PATH_MAX];
 
 	if (flags & O_CREAT) {
 		va_start(ap, flags);
@@ -484,8 +485,7 @@ open(const char *path, int flags, ...)
 	    _O_BINARY;
 	if (flags & O_CLOEXEC)
 		crtflags |= _O_NOINHERIT;
-	if (strcmp(path, "/dev/null") == 0)
-		path = "NUL";
+	path = win32_path(path, buf, sizeof buf);
 	fd = _open(path, crtflags, (mode & S_IWUSR) ? _S_IREAD|_S_IWRITE :
 	    _S_IREAD);
 	return (win32_fd_crt(fd));
@@ -549,6 +549,9 @@ win32_slashes(char *path)
 int
 win32_path_absolute(const char *path)
 {
+	/* An MSYS-style path with one leading slash (win32-path.c). */
+	if (path[0] == '/')
+		return (1);
 	if (isalpha((u_char)path[0]) && path[1] == ':' &&
 	    (path[2] == '/' || path[2] == '\\'))
 		return (1);
@@ -561,6 +564,15 @@ win32_path_absolute(const char *path)
 char *
 getcwd(char *buf, size_t size)
 {
+	const char	*cwd;
+
+	if ((cwd = win32_path_cwd()) != NULL) {
+		if (strlcpy(buf, cwd, size) >= size) {
+			errno = ERANGE;
+			return (NULL);
+		}
+		return (buf);
+	}
 	if (_getcwd(buf, (int)size) == NULL)
 		return (NULL);
 	win32_slashes(buf);
@@ -647,9 +659,10 @@ win32_login_shell(void)
 char *
 realpath(const char *path, char *resolved)
 {
-	char	buf[PATH_MAX];
+	char	buf[PATH_MAX], native[PATH_MAX];
 	DWORD	n;
 
+	path = win32_path(path, native, sizeof native);
 	n = GetFullPathNameA(path, sizeof buf, buf, NULL);
 	if (n == 0 || n >= sizeof buf) {
 		errno = (n == 0) ? ENOENT : ENAMETOOLONG;
@@ -684,17 +697,53 @@ getpagesize(void)
 }
 
 
+/*
+ * The X's are filled in on a translated copy and copied back, so the
+ * caller's (possibly MSYS-style) name still names the file.
+ */
 int
 mkstemp(char *template)
 {
-	size_t	len = strlen(template) + 1;
-	int	fd;
+	char		 buf[PATH_MAX];
+	const char	*native;
+	size_t		 len = strlen(template), nlen;
+	int		 fd;
 
-	if (_mktemp_s(template, len) != 0)
+	native = win32_path(template, buf, sizeof buf);
+	if (native != buf)
+		strlcpy(buf, template, sizeof buf);
+	nlen = strlen(buf);
+	if (_mktemp_s(buf, nlen + 1) != 0)
 		return (-1);
-	fd = _open(template, _O_RDWR|_O_CREAT|_O_EXCL|_O_BINARY,
+	fd = _open(buf, _O_RDWR|_O_CREAT|_O_EXCL|_O_BINARY,
 	    _S_IREAD|_S_IWRITE);
+	if (fd != -1 && nlen >= 6 && len >= 6)
+		memcpy(template + len - 6, buf + nlen - 6, 6);
 	return (win32_fd_crt(fd));
+}
+
+int
+chdir(const char *path)
+{
+	char	buf[PATH_MAX];
+
+	return (_chdir(win32_path(path, buf, sizeof buf)));
+}
+
+int
+unlink(const char *path)
+{
+	char	buf[PATH_MAX];
+
+	return (_unlink(win32_path(path, buf, sizeof buf)));
+}
+
+int
+rmdir(const char *path)
+{
+	char	buf[PATH_MAX];
+
+	return (_rmdir(win32_path(path, buf, sizeof buf)));
 }
 
 #undef setvbuf
@@ -708,11 +757,40 @@ win32_setvbuf(FILE *f, char *buf, int mode, size_t size)
 	return (setvbuf(f, buf, mode, size));
 }
 
-/* The CRT's access takes only F_OK, W_OK and R_OK. */
+/*
+ * The CRT's access takes only F_OK, W_OK and R_OK. For X_OK a program
+ * named without its .exe (/bin/sh) counts, as CreateProcess finds it.
+ */
 int
 access(const char *path, int mode)
 {
-	if (strcmp(path, "/dev/null") == 0)
-		path = "NUL";
-	return (_access(path, mode & (W_OK|R_OK)));
+	char	buf[PATH_MAX], exe[PATH_MAX];
+
+	path = win32_path(path, buf, sizeof buf);
+	if (_access(path, mode & (W_OK|R_OK)) == 0)
+		return (0);
+	if (~mode & X_OK)
+		return (-1);
+	snprintf(exe, sizeof exe, "%s.exe", path);
+	return (_access(exe, mode & (W_OK|R_OK)));
+}
+
+#undef fopen
+FILE *
+win32_fopen(const char *path, const char *mode)
+{
+	char	buf[PATH_MAX], m[16];
+	FILE	*f;
+
+	strlcpy(m, mode, sizeof m);
+	if (strchr(m, 'b') == NULL)
+		strlcat(m, "b", sizeof m);
+	f = fopen(win32_path(path, buf, sizeof buf), m);
+	if (f != NULL && win32_fd_is_socket(_fileno(f))) {
+		/* stdio's descriptor cannot be renumbered (win32-fd.c). */
+		fclose(f);
+		errno = EMFILE;
+		return (NULL);
+	}
+	return (f);
 }
