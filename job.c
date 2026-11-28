@@ -117,7 +117,12 @@ job_run(const char *cmd, int argc, char **argv, struct environ *e,
 	} else {
 		if (socketpair(AF_UNIX, SOCK_STREAM, PF_UNSPEC, out) != 0)
 			goto fail;
+#ifdef _WIN32
+		pid = win32_spawn_job(cmd, argc, argv, env, cwd, shell, argv0,
+		    out[1], flags);
+#else
 		pid = fork();
+#endif
 	}
 	if (cmd == NULL) {
 		cmd_log_argv(argc, argv, "%s:", __func__);
