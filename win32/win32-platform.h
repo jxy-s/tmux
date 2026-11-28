@@ -127,16 +127,25 @@ extern char	 win32_bshell[];
 /* Process creation in place of fork-and-exec (win32-process.c). */
 struct environ;
 struct win32_spawn {
-	const char	 *file;
-	char *const	 *argv;
+	const char	 *file;		/* searched in PATH if bare */
+	char *const	 *argv;		/* argv[0] is what the child sees */
 	struct environ	 *env;		/* NULL: this process's */
 	const char	 *cwd;		/* NULL: this process's */
-	int		  fds[3];	/* -1: NUL */
+	int		  fds[3];	/* -1: NUL; unused with a console */
+	void		 *console;	/* HPCON, or NULL */
+	void		**job;		/* out: duplicate of the child's job */
+	void		(*exited)(void *); /* called on exit, any thread */
+	void		 *exited_arg;
 };
 pid_t	 win32_spawn(const struct win32_spawn *);
+int	 win32_child_running(pid_t);
 pid_t	 win32_spawn_job(const char *, int, char **, struct environ *,
 	     const char *, const char *, const char *, int, int);
 pid_t	 win32_spawn_pipe(const char *, int, int, int);
+struct window_pane;
+struct winsize;
+pid_t	 win32_spawn_pane(struct window_pane *, struct environ *,
+	     const char *, const struct winsize *);
 int	 win32_path_absolute(const char *);
 void	 win32_slashes(char *);
 char	*ctime_r(const time_t *, char *);
