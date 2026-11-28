@@ -589,14 +589,16 @@ isatty(int fd)
 }
 
 /*
- * A console's name: one per console (its window), not per process, as a
- * tty's name is the same for every process using it.
+ * A console's name: a pane's tty name if this is a pane's console (from
+ * the environment, win32-pty.c), else one per console (its window), not
+ * per process, as a tty's name is the same for every process using it.
  */
 char *
 ttyname(int fd)
 {
 	static char		 name[32];
 	struct tty_remote	*tr;
+	const char		*pane;
 
 	if (win32_fd_is_socket(fd)) {
 		if ((tr = tty_remote(fd)) == NULL) {
@@ -609,6 +611,10 @@ ttyname(int fd)
 	if (!tty_is_console(tty_handle(fd))) {
 		errno = ENOTTY;
 		return (NULL);
+	}
+	if ((pane = getenv(WIN32_TTY_ENV)) != NULL && *pane != '\0') {
+		strlcpy(name, pane, sizeof name);
+		return (name);
 	}
 	snprintf(name, sizeof name, "/dev/cons%llu",
 	    (unsigned long long)(uintptr_t)GetConsoleWindow());
