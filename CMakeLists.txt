@@ -196,6 +196,12 @@ target_compile_options(tmux PRIVATE
 	-Wno-deprecated-declarations
 )
 
+target_link_options(tmux PRIVATE
+	/MANIFEST:EMBED
+	/MANIFESTINPUT:${CMAKE_SOURCE_DIR}/win32/tmux.manifest)
+set_property(TARGET tmux APPEND PROPERTY LINK_DEPENDS
+	${CMAKE_SOURCE_DIR}/win32/tmux.manifest)
+
 target_link_libraries(tmux PRIVATE
 	event_core_static
 	utf8proc
