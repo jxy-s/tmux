@@ -74,18 +74,28 @@ socket_set_errno(const struct sockaddr *sa)
 		errno = ENOENT;
 }
 
-int
-win32_socket(int domain, int type, int protocol)
+static int
+socket_create(int domain, int type, int protocol, DWORD flags)
 {
 	SOCKET	s;
 
 	s = WSASocketW(domain, type, protocol, NULL, 0,
-	    WSA_FLAG_NO_HANDLE_INHERIT);
+	    WSA_FLAG_NO_HANDLE_INHERIT|flags);
 	if (s == INVALID_SOCKET) {
 		win32_set_errno_wsa();
 		return (-1);
 	}
 	return (win32_fd_socket(s));
+}
+
+/*
+ * Sockets are synchronous handles unless asked otherwise: children may be
+ * given them as standard handles and use ReadFile without an OVERLAPPED.
+ */
+int
+win32_socket(int domain, int type, int protocol)
+{
+	return (socket_create(domain, type, protocol, 0));
 }
 
 int
@@ -159,12 +169,13 @@ win32_shutdown(int fd, int how)
 
 /*
  * Winsock has no socketpair. Connect two AF_UNIX stream sockets through a
- * listener on a private path that is removed straight away. This is the
- * plain version for win32/ code; upstream's calls go through socketpair()
- * below, which server start by replay (win32-daemon.c) watches.
+ * listener on a private path that is removed straight away. With threaded
+ * set, fds[1] (accepted, so taking the listener's flags) is an overlapped
+ * handle: I/O on a synchronous handle is serialized, so a thread blocked in
+ * recv on it would hold up another thread's send.
  */
-int
-win32_socketpair(int domain, int type, int protocol, int fds[2])
+static int
+socket_pair(int domain, int type, int threaded, int fds[2])
 {
 	static volatile LONG	 counter;
 	struct sockaddr_un	 sa;
@@ -193,7 +204,9 @@ win32_socketpair(int domain, int type, int protocol, int fds[2])
 		return (-1);
 	}
 
-	if ((listener = win32_socket(AF_UNIX, SOCK_STREAM, 0)) == -1)
+	listener = socket_create(AF_UNIX, SOCK_STREAM, 0,
+	    threaded ? WSA_FLAG_OVERLAPPED : 0);
+	if (listener == -1)
 		goto fail;
 	if (win32_bind(listener, (struct sockaddr *)&sa, sizeof sa) != 0)
 		goto fail;
@@ -224,12 +237,20 @@ fail:
 	return (-1);
 }
 
+/* A socketpair for win32/ code, fds[1] used by threads. */
+int
+win32_socketpair(int fds[2])
+{
+	return (socket_pair(AF_UNIX, SOCK_STREAM, 1, fds));
+}
+
+/* Upstream's socketpair; server start by replay watches it. */
 int
 socketpair(int domain, int type, int protocol, int fds[2])
 {
 	if (win32_daemon_replaying())
 		return (win32_daemon_socketpair(fds));
-	if (win32_socketpair(domain, type, protocol, fds) != 0)
+	if (socket_pair(domain, type, 0, fds) != 0)
 		return (-1);
 	win32_daemon_pair(fds);
 	return (0);
