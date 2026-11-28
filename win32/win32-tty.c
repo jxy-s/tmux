@@ -681,3 +681,47 @@ win32_tty_winsize(int fd, struct winsize *ws)
 	}
 	return (0);
 }
+
+/* Console input is consumed as it arrives; there is nothing to flush. */
+int
+tcflush(int fd, int queue)
+{
+	return (0);
+}
+
+void
+cfmakeraw(struct termios *tio)
+{
+	tio->c_iflag &= ~(IMAXBEL|IGNBRK|BRKINT|PARMRK|ISTRIP|INLCR|IGNCR|
+	    ICRNL|IXON);
+	tio->c_oflag &= ~OPOST;
+	tio->c_lflag &= ~(ECHO|ECHONL|ICANON|ISIG|IEXTEN);
+	tio->c_cflag &= ~(CSIZE|PARENB);
+	tio->c_cflag |= CS8;
+}
+
+speed_t
+cfgetispeed(const struct termios *tio)
+{
+	return (tio->c_ispeed);
+}
+
+speed_t
+cfgetospeed(const struct termios *tio)
+{
+	return (tio->c_ospeed);
+}
+
+int
+cfsetispeed(struct termios *tio, speed_t speed)
+{
+	tio->c_ispeed = speed;
+	return (0);
+}
+
+int
+cfsetospeed(struct termios *tio, speed_t speed)
+{
+	tio->c_ospeed = speed;
+	return (0);
+}
