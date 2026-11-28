@@ -274,7 +274,9 @@ fail:
  * The process is already detached, without a console, on NUL. It always
  * leaves the client's directory: Windows will not delete a directory that
  * is a process's current directory, and the server would hold it for its
- * whole life (panes and jobs are given their directories explicitly).
+ * whole life (panes and jobs are given their directories explicitly). The
+ * directory is kept as a virtual one for relative paths and getcwd, so the
+ * server behaves as if it had stayed (logs from -v land there, for one).
  */
 int
 daemon(int nochdir, int noclose)
@@ -283,6 +285,9 @@ daemon(int nochdir, int noclose)
 	DWORD	size = MAX_PATH;
 	HANDLE	token;
 
+	if (!nochdir)
+		chdir("/");
+	win32_path_keep_cwd();
 	/*
 	 * Started in a new process group, this process ignores Ctrl+C, and
 	 * its children inherit that: a pane would never see the Ctrl+C its
