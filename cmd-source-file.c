@@ -232,7 +232,18 @@ cmd_source_file_exec(struct cmd *self, struct cmdq_item *item)
 			continue;
 		}
 
+#ifdef _WIN32
+		/* Backslash is glob's escape, so separators must be slashes. */
+		if (path != expanded) {
+			free(expanded);
+			expanded = xstrdup(path);
+			path = expanded;
+		}
+		win32_slashes(expanded);
+		if (win32_path_absolute(path))
+#else
 		if (*path == '/')
+#endif
 			pattern = xstrdup(path);
 		else
 			xasprintf(&pattern, "%s/%s", cwd, path);
