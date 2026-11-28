@@ -292,6 +292,7 @@ close(int fd)
 	}
 	if (!crt_fd_valid(fd))
 		return (-1);
+	win32_bridge_close(fd);
 	return (_close(fd));
 }
 

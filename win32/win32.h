@@ -32,6 +32,14 @@ int	 win32_fd_socket(SOCKET);
 int	 win32_fd_crt(int);
 int	 win32_fd_nonblocking(int);
 
+/* win32-event.c */
+void	 win32_bridge_close(int);
+
+/* win32-signal.c */
+void	 win32_signal_event_set(struct event *, int, short,
+	     void (*)(int, short, void *), void *);
+void	 win32_signal_deliver(int);
+
 /* win32-user.c */
 uid_t	 win32_sid_id(PSID);
 PSID	 win32_id_sid(uid_t);
