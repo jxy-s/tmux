@@ -1,0 +1,169 @@
+# Native Windows build (clang-cl, Ninja). Unix builds use autotools.
+
+cmake_minimum_required(VERSION 3.25)
+
+if(NOT WIN32)
+	message(FATAL_ERROR "CMake builds native Windows tmux only; use autotools elsewhere")
+endif()
+
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+project(tmux LANGUAGES C)
+
+# tmux relies on C that MSVC's cl lacks (VLAs, forward-declared static arrays).
+if(NOT CMAKE_C_COMPILER_ID STREQUAL "Clang" OR NOT CMAKE_C_SIMULATE_ID STREQUAL "MSVC")
+	message(FATAL_ERROR "build with clang-cl (LLVM); MSVC cl is not supported")
+endif()
+
+# Version and sources come from the autotools files so that upstream changes
+# build without edits here.
+file(READ "${CMAKE_SOURCE_DIR}/configure.ac" _configure_ac)
+string(REGEX MATCH "AC_INIT\\(\\[tmux\\], *([^)]+)\\)" _ "${_configure_ac}")
+set(TMUX_VERSION "${CMAKE_MATCH_1}")
+
+file(READ "${CMAKE_SOURCE_DIR}/Makefile.am" _makefile_am)
+string(REGEX MATCH "\ndist_tmux_SOURCES = ([^\n]*\\\\\n)*[^\n]*\n" _block "${_makefile_am}")
+string(REGEX REPLACE "^\ndist_tmux_SOURCES = " "" _block "${_block}")
+string(REGEX REPLACE "[\\\\\n\t ]+" ";" _block "${_block}")
+set(TMUX_SOURCES)
+foreach(_f IN LISTS _block)
+	if(_f MATCHES "\\.c$")
+		list(APPEND TMUX_SOURCES "${_f}")
+	elseif(_f MATCHES "\\.y$")
+		set(TMUX_YACC "${_f}")
+	endif()
+endforeach()
+if(NOT TMUX_SOURCES OR NOT TMUX_YACC)
+	message(FATAL_ERROR "could not read dist_tmux_SOURCES from Makefile.am")
+endif()
+
+find_program(BISON_EXECUTABLE NAMES win_bison bison yacc REQUIRED)
+# winflexbison finds its data directory beside the real executable, not
+# beside a WinGet link to it.
+file(REAL_PATH "${BISON_EXECUTABLE}" BISON_EXECUTABLE)
+string(REGEX REPLACE "\\.y$" ".c" _yacc_c "${TMUX_YACC}")
+add_custom_command(
+	OUTPUT "${CMAKE_BINARY_DIR}/${_yacc_c}"
+	COMMAND "${BISON_EXECUTABLE}" -y -o "${CMAKE_BINARY_DIR}/${_yacc_c}"
+		"${CMAKE_SOURCE_DIR}/${TMUX_YACC}"
+	DEPENDS "${CMAKE_SOURCE_DIR}/${TMUX_YACC}"
+	VERBATIM)
+list(APPEND TMUX_SOURCES "${CMAKE_BINARY_DIR}/${_yacc_c}")
+
+# The compat replacements configure would pick for a system without them.
+set(TMUX_COMPAT_SOURCES
+	compat/asprintf.c
+	compat/base64.c
+	compat/err.c
+	compat/explicit_bzero.c
+	compat/freezero.c
+	compat/getline.c
+	compat/getopt_long.c
+	compat/getprogname.c
+	compat/imsg-buffer.c
+	compat/imsg.c
+	compat/memmem.c
+	compat/reallocarray.c
+	compat/recallocarray.c
+	compat/setproctitle.c
+	compat/strcasestr.c
+	compat/strlcat.c
+	compat/strlcpy.c
+	compat/strndup.c
+	compat/strsep.c
+	compat/strtonum.c
+	compat/unvis.c
+	compat/utf8proc.c
+	compat/vis.c
+)
+
+include(FetchContent)
+
+set(EVENT__LIBRARY_TYPE STATIC CACHE STRING "" FORCE)
+set(EVENT__MSVC_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
+set(EVENT__DISABLE_OPENSSL ON CACHE BOOL "" FORCE)
+set(EVENT__DISABLE_MBEDTLS ON CACHE BOOL "" FORCE)
+set(EVENT__DISABLE_TESTS ON CACHE BOOL "" FORCE)
+set(EVENT__DISABLE_REGRESS ON CACHE BOOL "" FORCE)
+set(EVENT__DISABLE_SAMPLES ON CACHE BOOL "" FORCE)
+set(EVENT__DISABLE_BENCHMARK ON CACHE BOOL "" FORCE)
+set(EVENT__DISABLE_DEBUG_MODE ON CACHE BOOL "" FORCE)
+FetchContent_Declare(libevent
+	URL https://github.com/libevent/libevent/releases/download/release-2.1.12-stable/libevent-2.1.12-stable.tar.gz
+	URL_HASH SHA256=92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb
+	DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+	EXCLUDE_FROM_ALL)
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+FetchContent_MakeAvailable(libevent)
+unset(CMAKE_POLICY_VERSION_MINIMUM)
+
+# utf8proc for character widths and UTF-8 conversion: the CRT's wchar_t is
+# 16 bits and cannot hold code points above U+FFFF.
+set(UTF8PROC_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(utf8proc
+	URL https://github.com/JuliaStrings/utf8proc/archive/refs/tags/v2.11.2.tar.gz
+	URL_HASH SHA256=a9b8d8fd57fb3aeca2aede62fd58958036d3bd29871afc1b871e3916c48420a7
+	DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+	EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(utf8proc)
+
+foreach(_dep event_core_static utf8proc)
+	target_compile_options(${_dep} PRIVATE -w)
+endforeach()
+
+add_executable(tmux
+	${TMUX_SOURCES}
+	${TMUX_COMPAT_SOURCES}
+	win32/osdep-win32.c
+	win32/win32-compat.c
+	win32/win32-stubs.c
+)
+
+target_include_directories(tmux PRIVATE
+	"${CMAKE_SOURCE_DIR}"
+	"${CMAKE_SOURCE_DIR}/win32/include"
+	"${libevent_SOURCE_DIR}/include"
+	"${libevent_BINARY_DIR}/include"
+)
+
+target_compile_definitions(tmux PRIVATE
+	TMUX_VERSION="${TMUX_VERSION}"
+	TMUX_CONF="~/.tmux.conf:$XDG_CONFIG_HOME/tmux/tmux.conf:~/.config/tmux/tmux.conf"
+	TMUX_LOCK_CMD="lock -np"
+	TMUX_MOUSE=1
+	HAVE_EVENT2_EVENT_H
+	HAVE_UTF8PROC
+	UTF8PROC_STATIC
+	HAVE_CURSES_H
+	HAVE_TIPARM
+	HAVE_TIPARM_S
+	HAVE_STDINT_H
+	HAVE_STRNLEN
+	HAVE_HTONLL
+	HAVE_NTOHLL
+	$<$<CONFIG:Debug>:DEBUG>
+)
+
+target_compile_options(tmux PRIVATE
+	/FI${CMAKE_SOURCE_DIR}/win32/win32-platform.h
+	/utf-8
+	/W3
+	# Callbacks take int where libevent's evutil_socket_t is intptr_t; the
+	# fd model keeps every socket value within int.
+	-Wno-incompatible-function-pointer-types
+	-Wno-pointer-sign
+	-Wno-sign-compare
+	-Wno-unused-parameter
+	-Wno-deprecated-declarations
+)
+
+target_link_libraries(tmux PRIVATE
+	event_core_static
+	utf8proc
+	ws2_32
+	advapi32
+	userenv
+	ntdll
+)
+
+file(WRITE "${CMAKE_BINARY_DIR}/.gitignore" "*\n")
