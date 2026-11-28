@@ -43,6 +43,8 @@ struct child {
 	int		 exited;
 	int		 status;
 	int		 signo;		/* set when we terminated it */
+	void		(*on_exit)(void *);
+	void		*on_exit_arg;
 	struct child	*next;
 };
 
@@ -85,6 +87,8 @@ process_exited(void *arg, BOOLEAN timedout)
 	c->status = process_status(code, c->signo);
 	c->exited = 1;
 	ReleaseSRWLockExclusive(&child_lock);
+	if (c->on_exit != NULL)
+		c->on_exit(c->on_exit_arg);
 	win32_signal_deliver(SIGCHLD);
 }
 
@@ -98,6 +102,23 @@ process_find(pid_t pid)
 			return (c);
 	}
 	return (NULL);
+}
+
+/*
+ * Is the child still running? Asked of its own handle, so a pid reused
+ * after it is reaped is never mistaken for it.
+ */
+int
+win32_child_running(pid_t pid)
+{
+	struct child	*c;
+	int		 running = 0;
+
+	AcquireSRWLockShared(&child_lock);
+	if ((c = process_find(pid)) != NULL && !c->exited)
+		running = (WaitForSingleObject(c->process, 0) == WAIT_TIMEOUT);
+	ReleaseSRWLockShared(&child_lock);
+	return (running);
 }
 
 pid_t
@@ -345,8 +366,9 @@ process_is_cmd(const char *file)
 }
 
 /*
- * The command line. cmd.exe does its own parsing: "sh -c"-style argv for it
- * becomes /d /s /c with the command passed through as is.
+ * The command line: argv[0] as given, then the arguments. cmd.exe does its
+ * own parsing: "sh -c"-style argv for it becomes /d /s /c with the command
+ * passed through as is.
  */
 static char *
 process_command_line(const char *file, char *const *argv)
@@ -355,17 +377,74 @@ process_command_line(const char *file, char *const *argv)
 	size_t	 len = 0;
 	int	 i;
 
+	process_quote(&line, &len, argv[0]);
 	if (process_is_cmd(file) && argv[1] != NULL &&
 	    strcmp(argv[1], "-c") == 0 && argv[2] != NULL) {
-		process_quote(&line, &len, file);
 		xasprintf(&cmdline, "%s /d /s /c \"%s\"", line, argv[2]);
 		free(line);
 		return (cmdline);
 	}
-	process_quote(&line, &len, file);
 	for (i = 1; argv[i] != NULL; i++)
 		process_quote(&line, &len, argv[i]);
 	return (line);
+}
+
+static int
+process_file_exists(const char *path)
+{
+	DWORD	attributes;
+
+	attributes = GetFileAttributesA(path);
+	return (attributes != INVALID_FILE_ATTRIBUTES &&
+	    (~attributes & FILE_ATTRIBUTE_DIRECTORY));
+}
+
+/*
+ * The program to run, as execvp would find it: a path is used as is (with
+ * .exe added if needed), a bare name is looked up in the child's PATH (or
+ * this process's), trying .exe and .com as Windows does.
+ */
+static char *
+process_resolve(const char *file, struct environ *env)
+{
+	struct environ_entry	*envent;
+	const char		*path, *exts[] = { "", ".exe", ".com" };
+	char			*copy, *dir, *next, *try;
+	u_int			 i;
+
+	if (strpbrk(file, "/\\:") != NULL) {
+		for (i = 0; i < nitems(exts); i++) {
+			xasprintf(&try, "%s%s", file, exts[i]);
+			if (process_file_exists(try))
+				return (try);
+			free(try);
+		}
+		return (NULL);
+	}
+
+	path = NULL;
+	if (env != NULL && (envent = environ_find(env, "PATH")) != NULL)
+		path = envent->value;
+	if (path == NULL)
+		path = getenv("PATH");
+	if (path == NULL)
+		return (NULL);
+	copy = next = xstrdup(path);
+	while ((dir = strsep(&next, ";")) != NULL) {
+		if (*dir == '\0')
+			continue;
+		for (i = 0; i < nitems(exts); i++) {
+			xasprintf(&try, "%s/%s%s", dir, file, exts[i]);
+			if (process_file_exists(try)) {
+				free(copy);
+				win32_slashes(try);
+				return (try);
+			}
+			free(try);
+		}
+	}
+	free(copy);
+	return (NULL);
 }
 
 static int
@@ -458,25 +537,31 @@ win32_spawn(const struct win32_spawn *sp)
 	STARTUPINFOEXW			 si;
 	PROCESS_INFORMATION		 pi;
 	SIZE_T				 size = 0;
-	HANDLE				 std[3], list[3], job;
-	wchar_t				*wline, *wcwd = NULL, *wenv = NULL;
-	char				*line;
+	HANDLE				 std[3] = { NULL, NULL, NULL }, list[3];
+	HANDLE				 job;
+	wchar_t				*wfile, *wline, *wcwd = NULL;
+	wchar_t				*wenv = NULL;
+	char				*file, *line;
 	u_int				 i, nlist = 0;
 	DWORD				 flags;
 	struct child			*c;
 	int				 saved;
-	BOOL				 ok;
+	BOOL				 ok, inherit;
 
-	for (i = 0; i < 3; i++) {
+	if ((file = process_resolve(sp->file, sp->env)) == NULL) {
+		log_debug("%s: %s: not found", __func__, sp->file);
+		errno = ENOENT;
+		return (-1);
+	}
+	for (i = 0; sp->console == NULL && i < 3; i++) {
 		std[i] = process_std_handle(sp->fds[i], i != 0);
 		if (std[i] == INVALID_HANDLE_VALUE) {
 			while (i-- > 0)
 				CloseHandle(std[i]);
+			free(file);
 			errno = EBADF;
 			return (-1);
 		}
-	}
-	for (i = 0; i < 3; i++) {
 		if (nlist == 0 || (std[i] != list[0] && (nlist < 2 ||
 		    std[i] != list[1])))
 			list[nlist++] = std[i];
@@ -486,26 +571,42 @@ win32_spawn(const struct win32_spawn *sp)
 
 	memset(&si, 0, sizeof si);
 	si.StartupInfo.cb = sizeof si;
-	si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-	si.StartupInfo.hStdInput = std[0];
-	si.StartupInfo.hStdOutput = std[1];
-	si.StartupInfo.hStdError = std[2];
 	InitializeProcThreadAttributeList(NULL, 1, 0, &size);
 	si.lpAttributeList = xmalloc(size);
 	InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size);
-	UpdateProcThreadAttribute(si.lpAttributeList, 0,
-	    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, list, nlist * sizeof *list,
-	    NULL, NULL);
+	if (sp->console != NULL) {
+		/*
+		 * The child's console is the pseudoconsole, nothing inherited.
+		 * Without STARTF_USESTDHANDLES (and NULL handles) it would
+		 * get this process's standard handles, NUL in the server.
+		 */
+		si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+		UpdateProcThreadAttribute(si.lpAttributeList, 0,
+		    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, sp->console,
+		    sizeof(HPCON), NULL, NULL);
+		inherit = FALSE;
+		flags = 0;
+	} else {
+		si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+		si.StartupInfo.hStdInput = std[0];
+		si.StartupInfo.hStdOutput = std[1];
+		si.StartupInfo.hStdError = std[2];
+		UpdateProcThreadAttribute(si.lpAttributeList, 0,
+		    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, list,
+		    nlist * sizeof *list, NULL, NULL);
+		inherit = TRUE;
+		flags = CREATE_NO_WINDOW;
+	}
 
-	line = process_command_line(sp->file, sp->argv);
+	line = process_command_line(file, sp->argv);
 	wline = process_wide(line);
+	wfile = process_wide(file);
 	if (sp->cwd != NULL)
 		wcwd = process_wide(sp->cwd);
 	if (sp->env != NULL)
 		wenv = process_env_block(sp->env);
 
-	flags = CREATE_UNICODE_ENVIRONMENT|EXTENDED_STARTUPINFO_PRESENT|
-	    CREATE_NO_WINDOW;
+	flags |= CREATE_UNICODE_ENVIRONMENT|EXTENDED_STARTUPINFO_PRESENT;
 	/*
 	 * Started suspended and put in its job before it runs, so nothing it
 	 * starts escapes the job. Not PROC_THREAD_ATTRIBUTE_JOB_LIST: with it
@@ -513,19 +614,24 @@ win32_spawn(const struct win32_spawn *sp)
 	 */
 	if (job != NULL)
 		flags |= CREATE_SUSPENDED;
-	ok = CreateProcessW(NULL, wline, NULL, NULL, TRUE, flags, wenv, wcwd,
-	    &si.StartupInfo, &pi);
+	ok = CreateProcessW(wfile, wline, NULL, NULL, inherit, flags, wenv,
+	    wcwd, &si.StartupInfo, &pi);
 	saved = ok ? 0 : win32_errno_from_win(GetLastError());
 
-	log_debug("%s: %s: %s", __func__, line, ok ? "ok" : strerror(saved));
+	log_debug("%s: %s: %s: %s", __func__, file, line,
+	    ok ? "ok" : strerror(saved));
 	DeleteProcThreadAttributeList(si.lpAttributeList);
 	free(si.lpAttributeList);
+	free(file);
 	free(line);
 	free(wline);
+	free(wfile);
 	free(wcwd);
 	free(wenv);
-	for (i = 0; i < 3; i++)
-		CloseHandle(std[i]);
+	for (i = 0; i < 3; i++) {
+		if (std[i] != NULL)
+			CloseHandle(std[i]);
+	}
 	if (!ok) {
 		if (job != NULL)
 			CloseHandle(job);
@@ -542,10 +648,19 @@ win32_spawn(const struct win32_spawn *sp)
 	}
 	CloseHandle(pi.hThread);
 
+	if (sp->job != NULL) {
+		*sp->job = NULL;
+		if (job != NULL)
+			DuplicateHandle(GetCurrentProcess(), job,
+			    GetCurrentProcess(), (HANDLE *)sp->job, 0, FALSE,
+			    DUPLICATE_SAME_ACCESS);
+	}
 	c = xcalloc(1, sizeof *c);
 	c->pid = pi.dwProcessId;
 	c->process = pi.hProcess;
 	c->job = job;
+	c->on_exit = sp->exited;
+	c->on_exit_arg = sp->exited_arg;
 	AcquireSRWLockExclusive(&child_lock);
 	c->next = children;
 	children = c;
@@ -599,7 +714,8 @@ win32_spawn_job(const char *cmd, int argc, char **argv, struct environ *env,
 		sp.argv = argvp;
 	}
 	pid = win32_spawn(&sp);
-	cmd_free_argv(argc, argvp);
+	if (argvp != NULL)
+		cmd_free_argv(argc, argvp);
 	return (pid);
 }
 
