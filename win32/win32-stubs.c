@@ -20,14 +20,9 @@
  */
 
 #include <sys/types.h>
-#include <sys/ioctl.h>
-#include <sys/socket.h>
 #include <sys/wait.h>
 
 #include <glob.h>
-#include <grp.h>
-#include <poll.h>
-#include <pwd.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -40,87 +35,7 @@ stub_enosys(void)
 	return (-1);
 }
 
-/* IPC. */
-
-int
-socketpair(int domain, int type, int protocol, int fds[2])
-{
-	return (stub_enosys());
-}
-
-ssize_t
-sendmsg(int fd, const struct msghdr *msg, int flags)
-{
-	return (stub_enosys());
-}
-
-ssize_t
-recvmsg(int fd, struct msghdr *msg, int flags)
-{
-	return (stub_enosys());
-}
-
-int
-getpeereid(int fd, uid_t *uid, gid_t *gid)
-{
-	return (stub_enosys());
-}
-
-int
-fcntl(int fd, int cmd, ...)
-{
-	return (stub_enosys());
-}
-
-int
-ioctl(int fd, unsigned long request, ...)
-{
-	return (stub_enosys());
-}
-
-int
-poll(struct pollfd *fds, nfds_t nfds, int timeout)
-{
-	return (stub_enosys());
-}
-
-uid_t
-getuid(void)
-{
-	return (0);
-}
-
-struct passwd *
-getpwuid(uid_t uid)
-{
-	return (NULL);
-}
-
-struct passwd *
-getpwnam(const char *name)
-{
-	return (NULL);
-}
-
-struct group *
-getgrgid(gid_t gid)
-{
-	return (NULL);
-}
-
-struct group *
-getgrnam(const char *name)
-{
-	return (NULL);
-}
-
 /* Processes and signals. */
-
-int
-flock(int fd, int operation)
-{
-	return (0);
-}
 
 pid_t
 fork(void)
@@ -138,6 +53,10 @@ waitpid(pid_t pid, int *status, int options)
 int
 kill(pid_t pid, int sig)
 {
+	if (pid == getpid() && (sig == SIGTERM || sig == SIGINT)) {
+		raise(sig);
+		return (0);
+	}
 	return (stub_enosys());
 }
 
