@@ -17,31 +17,13 @@
 #ifndef WIN32_REGEX_H
 #define WIN32_REGEX_H
 
-typedef long regoff_t;
+/* POSIX regex from TRE, under the standard names. */
 
-typedef struct {
-	size_t	 re_nsub;
-	void	*re_impl;
-} regex_t;
+#include <tre.h>
 
-typedef struct {
-	regoff_t	rm_so;
-	regoff_t	rm_eo;
-} regmatch_t;
-
-#define REG_EXTENDED	0x01
-#define REG_ICASE	0x02
-#define REG_NOSUB	0x04
-#define REG_NEWLINE	0x08
-#define REG_NOTBOL	0x10
-#define REG_NOTEOL	0x20
-
-#define REG_NOMATCH	1
-#define REG_BADPAT	2
-
-int	 regcomp(regex_t *, const char *, int);
-int	 regexec(const regex_t *, const char *, size_t, regmatch_t *, int);
-void	 regfree(regex_t *);
-size_t	 regerror(int, const regex_t *, char *, size_t);
+#define regcomp		tre_regcomp
+#define regerror	tre_regerror
+#define regexec		tre_regexec
+#define regfree		tre_regfree
 
 #endif
