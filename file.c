@@ -52,7 +52,11 @@ file_get_path(struct client *c, const char *file)
 			home = "";
 		xasprintf(&path, "%s%s", home, file + 1);
 	}
+#ifdef _WIN32
+	if (win32_path_absolute(path))
+#else
 	if (*path == '/')
+#endif
 		return (path);
 	xasprintf(&full_path, "%s/%s", server_client_get_cwd(c, NULL), path);
 	free(path);
