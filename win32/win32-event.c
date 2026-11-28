@@ -129,7 +129,7 @@ bridge_get(int fd, int flags)
 			break;
 	}
 	if (b == NULL) {
-		if (win32_socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+		if (win32_socketpair(pair) != 0) {
 			ReleaseSRWLockExclusive(&bridge_lock);
 			return (-1);
 		}
