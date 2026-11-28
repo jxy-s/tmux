@@ -114,6 +114,10 @@ typedef int		 socklen_t_unused;
 #define setvbuf(f, buf, mode, size) win32_setvbuf(f, buf, mode, size)
 int	 win32_setvbuf(FILE *, char *, int, size_t);
 
+/* fopen with path translation (win32-path.c) and always binary. */
+#define fopen(path, mode) win32_fopen(path, mode)
+FILE	*win32_fopen(const char *, const char *);
+
 char	*realpath(const char *, char *);
 const char *win32_login_shell(void);
 
