@@ -283,6 +283,8 @@ close(int fd)
 	if (win32_fd_is_socket(fd)) {
 		if (win32_pty_is(fd))
 			win32_pty_close(fd);
+		win32_fdpass_close(fd);
+		win32_tty_close(fd);
 		AcquireSRWLockExclusive(&fd_lock);
 		fd_remove((SOCKET)fd);
 		ReleaseSRWLockExclusive(&fd_lock);
@@ -390,6 +392,8 @@ ioctl(int fd, unsigned long request, ...)
 
 	if (request == TIOCSWINSZ && win32_pty_is(fd))
 		return (win32_pty_resize(fd, arg));
+	if (request == TIOCGWINSZ)
+		return (win32_tty_winsize(fd, arg));
 	if (request == FIONREAD && win32_fd_is_socket(fd)) {
 		if (ioctlsocket((SOCKET)fd, FIONREAD, &n) != 0) {
 			win32_set_errno_wsa();
