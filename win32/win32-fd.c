@@ -430,6 +430,8 @@ flock(int fd, int operation)
 		errno = EBADF;
 		return (-1);
 	}
+	if (win32_daemon_replaying())
+		return (0);
 	memset(&ov, 0, sizeof ov);
 	if (operation & LOCK_UN) {
 		if (!UnlockFileEx(h, 0, MAXDWORD, MAXDWORD, &ov)) {
