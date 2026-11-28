@@ -339,7 +339,11 @@ enum {
 };
 
 /* Special key codes. */
+#ifdef _WIN32
+enum : unsigned long long {
+#else
 enum {
+#endif
 	/* User key code range. */
 	KEYC_USER = KEYC_SHIFT_TYPE(KEYC_TYPE_USER),
 
