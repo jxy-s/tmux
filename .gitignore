@@ -28,3 +28,5 @@ regress/logs/
 tags
 tmux
 tmux.1.*
+/build/
+/__cmake_systeminformation/
