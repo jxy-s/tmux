@@ -25,6 +25,20 @@ int	 win32_daemon_socketpair(int[2]);
 void	 win32_daemon_pair(int[2]);
 void	 win32_daemon_listened(void);
 
+/* win32-fdpass.c: a descriptor in flight (in-band, see there). */
+#define WIN32_FDPASS_SOCKET	0
+#define WIN32_FDPASS_TTY	1
+struct win32_fdpass {
+	uint32_t		kind;
+	uint32_t		event_pid;	/* owner of event */
+	uint64_t		event;		/* tty: tio changed */
+	WSAPROTOCOL_INFOW	info;
+	char			ttyname[32];
+	wchar_t			section[64];	/* tty: shared state */
+};
+void	 win32_fdpass_close(int);
+void	 win32_fdpass_peer(int, DWORD);
+
 /* win32-error.c */
 void	 win32_set_errno_win(void);
 void	 win32_set_errno_wsa(void);
@@ -40,6 +54,7 @@ int	 win32_fd_nonblocking(int);
 
 /* win32-event.c */
 void	 win32_bridge_close(int);
+int	 win32_bridge_fd(int);
 
 /* win32-path.c */
 const char *win32_git_root(void);
@@ -61,6 +76,12 @@ void	 win32_signal_deliver(int);
 
 /* win32-socket.c */
 int	 win32_socketpair(int[2]);
+
+/* win32-tty.c */
+SOCKET	 win32_tty_export(int, struct win32_fdpass *);
+void	 win32_tty_import(int, const struct win32_fdpass *);
+void	 win32_tty_close(int);
+int	 win32_tty_winsize(int, struct winsize *);
 
 /* win32-user.c */
 uid_t	 win32_sid_id(PSID);
