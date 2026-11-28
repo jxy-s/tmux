@@ -140,20 +140,66 @@ gettimeofday(struct timeval *tv, void *tz)
 	return (0);
 }
 
+/*
+ * Broken-down UTC time for any time whose year fits an int, as glibc
+ * gives; the CRT stops at the year 3000. Proleptic Gregorian calendar.
+ */
+static struct tm *
+time_civil(long long t, struct tm *tm)
+{
+	long long	days, secs, era, doe, yoe, y, doy, mp, d, m;
+
+	days = t / 86400;
+	secs = t % 86400;
+	if (secs < 0) {
+		secs += 86400;
+		days--;
+	}
+	days += 719468;
+	era = (days >= 0 ? days : days - 146096) / 146097;
+	doe = days - era * 146097;
+	yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	y = yoe + era * 400;
+	doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	mp = (5 * doy + 2) / 153;
+	d = doy - (153 * mp + 2) / 5 + 1;
+	m = mp < 10 ? mp + 3 : mp - 9;
+	if (m <= 2)
+		y++;
+	if (y - 1900 > INT_MAX || y - 1900 < INT_MIN)
+		return (NULL);
+
+	memset(tm, 0, sizeof *tm);
+	tm->tm_year = (int)(y - 1900);
+	tm->tm_mon = (int)(m - 1);
+	tm->tm_mday = (int)d;
+	tm->tm_hour = (int)(secs / 3600);
+	tm->tm_min = (int)(secs / 60 % 60);
+	tm->tm_sec = (int)(secs % 60);
+	tm->tm_wday = (int)(((days - 719468) % 7 + 11) % 7);
+	tm->tm_yday = (int)(doy >= 306 ? doy - 306 : doy + 59 +
+	    ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0));
+	return (tm);
+}
+
 struct tm *
 localtime_r(const time_t *t, struct tm *tm)
 {
-	if (localtime_s(tm, t) != 0)
-		return (NULL);
-	return (tm);
+	long	bias;
+
+	if (localtime_s(tm, t) == 0)
+		return (tm);
+	/* Out of the CRT's range: the standard offset, without DST. */
+	_get_timezone(&bias);
+	return (time_civil((long long)*t - bias, tm));
 }
 
 struct tm *
 gmtime_r(const time_t *t, struct tm *tm)
 {
-	if (gmtime_s(tm, t) != 0)
-		return (NULL);
-	return (tm);
+	if (gmtime_s(tm, t) == 0)
+		return (tm);
+	return (time_civil((long long)*t, tm));
 }
 
 time_t
