@@ -56,24 +56,6 @@ fdforkpty(int ptmfd, int *master, char *name, struct termios *tio,
 
 /* Terminal (attach). */
 
-char *
-ttyname(int fd)
-{
-	return (NULL);
-}
-
-int
-tcgetattr(int fd, struct termios *tio)
-{
-	return (stub_enosys());
-}
-
-int
-tcsetattr(int fd, int action, const struct termios *tio)
-{
-	return (stub_enosys());
-}
-
 int
 tcflush(int fd, int queue)
 {
