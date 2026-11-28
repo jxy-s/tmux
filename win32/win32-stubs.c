@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include "tmux.h"
+#include "win32.h"
 
 static int
 stub_enosys(void)
@@ -53,8 +54,8 @@ waitpid(pid_t pid, int *status, int options)
 int
 kill(pid_t pid, int sig)
 {
-	if (pid == getpid() && (sig == SIGTERM || sig == SIGINT)) {
-		raise(sig);
+	if (pid == getpid()) {
+		win32_signal_deliver(sig);
 		return (0);
 	}
 	return (stub_enosys());
@@ -76,22 +77,6 @@ pid_t
 getppid(void)
 {
 	return (1);
-}
-
-int
-sigaction(int sig, const struct sigaction *act, struct sigaction *oact)
-{
-	if (oact != NULL)
-		memset(oact, 0, sizeof *oact);
-	return (0);
-}
-
-int
-sigprocmask(int how, const sigset_t *set, sigset_t *oset)
-{
-	if (oset != NULL)
-		*oset = 0;
-	return (0);
 }
 
 int
