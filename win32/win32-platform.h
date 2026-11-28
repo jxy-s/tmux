@@ -116,6 +116,27 @@ int	 win32_setvbuf(FILE *, char *, int, size_t);
 
 char	*realpath(const char *, char *);
 const char *win32_login_shell(void);
+
+/*
+ * The system shell: Git for Windows' sh.exe, else %COMSPEC%, found before
+ * main. An array, so it can initialize options-table.c's default.
+ */
+#define _PATH_BSHELL	win32_bshell
+extern char	 win32_bshell[];
+
+/* Process creation in place of fork-and-exec (win32-process.c). */
+struct environ;
+struct win32_spawn {
+	const char	 *file;
+	char *const	 *argv;
+	struct environ	 *env;		/* NULL: this process's */
+	const char	 *cwd;		/* NULL: this process's */
+	int		  fds[3];	/* -1: NUL */
+};
+pid_t	 win32_spawn(const struct win32_spawn *);
+pid_t	 win32_spawn_job(const char *, int, char **, struct environ *,
+	     const char *, const char *, const char *, int, int);
+pid_t	 win32_spawn_pipe(const char *, int, int, int);
 int	 win32_path_absolute(const char *);
 void	 win32_slashes(char *);
 char	*ctime_r(const time_t *, char *);

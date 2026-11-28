@@ -97,7 +97,11 @@ getshell(void)
 int
 checkshell(const char *shell)
 {
+#ifdef _WIN32
+	if (shell == NULL || !win32_path_absolute(shell))
+#else
 	if (shell == NULL || *shell != '/')
+#endif
 		return (0);
 	if (areshell(shell))
 		return (0);

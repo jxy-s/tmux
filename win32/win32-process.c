@@ -1,0 +1,728 @@
+/*
+ * Copyright (c) 2026 Johnny Shaw
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF MIND, USE, DATA OR PROFITS, WHETHER
+ * IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING
+ * OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * Child processes. There is no fork: each upstream fork-then-exec site
+ * becomes one call to win32_spawn, a posix_spawn-style wrapper around
+ * CreateProcessW carrying what the child would have set up (cwd,
+ * environment, standard handles). Every child gets its own job object, the
+ * analog of its own process group. Exits are watched from the thread pool
+ * and reported as SIGCHLD with Unix wait statuses.
+ */
+
+#include <sys/types.h>
+#include <sys/wait.h>
+
+#include <errno.h>
+#include <signal.h>
+#include <string.h>
+#include <tlhelp32.h>
+#include <unistd.h>
+
+#include "tmux.h"
+#include "win32.h"
+
+struct child {
+	pid_t		 pid;
+	HANDLE		 process;
+	HANDLE		 job;
+	HANDLE		 wait;
+	int		 exited;
+	int		 status;
+	int		 signo;		/* set when we terminated it */
+	struct child	*next;
+};
+
+static struct child	*children;
+static SRWLOCK		 child_lock = SRWLOCK_INIT;
+
+/* Unix wait status for a Windows exit code. */
+static int
+process_status(DWORD code, int signo)
+{
+	/* Only if the termination ended it, not an exit just before. */
+	if (signo != 0 && code == (DWORD)(128 + signo))
+		return (signo & 0x7f);
+	switch (code) {
+	case STATUS_ACCESS_VIOLATION:
+	case STATUS_STACK_OVERFLOW:
+		return (SIGSEGV);
+	case STATUS_ILLEGAL_INSTRUCTION:
+	case STATUS_PRIVILEGED_INSTRUCTION:
+		return (SIGILL);
+	case STATUS_FLOAT_DIVIDE_BY_ZERO:
+	case STATUS_INTEGER_DIVIDE_BY_ZERO:
+		return (SIGFPE);
+	case STATUS_CONTROL_C_EXIT:
+		return (SIGINT);
+	}
+	if (code >= 0xc0000000)
+		return (SIGABRT);
+	return ((code & 0xff) << 8);
+}
+
+static void CALLBACK
+process_exited(void *arg, BOOLEAN timedout)
+{
+	struct child	*c = arg;
+	DWORD		 code = 0;
+
+	GetExitCodeProcess(c->process, &code);
+	AcquireSRWLockExclusive(&child_lock);
+	c->status = process_status(code, c->signo);
+	c->exited = 1;
+	ReleaseSRWLockExclusive(&child_lock);
+	win32_signal_deliver(SIGCHLD);
+}
+
+static struct child *
+process_find(pid_t pid)
+{
+	struct child	*c;
+
+	for (c = children; c != NULL; c = c->next) {
+		if (c->pid == pid)
+			return (c);
+	}
+	return (NULL);
+}
+
+pid_t
+waitpid(pid_t pid, int *status, int options)
+{
+	struct child	*c, **cp;
+	HANDLE		 handles[MAXIMUM_WAIT_OBJECTS];
+	DWORD		 n;
+	int		 any;
+
+	for (;;) {
+		any = 0;
+		n = 0;
+		AcquireSRWLockExclusive(&child_lock);
+		for (cp = &children; (c = *cp) != NULL; cp = &c->next) {
+			if (pid > 0 && c->pid != pid)
+				continue;
+			any = 1;
+			if (c->exited)
+				break;
+			if (n < nitems(handles))
+				handles[n++] = c->process;
+		}
+		if (c != NULL)
+			*cp = c->next;
+		ReleaseSRWLockExclusive(&child_lock);
+
+		if (c != NULL) {
+			pid = c->pid;
+			if (status != NULL)
+				*status = c->status;
+			UnregisterWaitEx(c->wait, INVALID_HANDLE_VALUE);
+			CloseHandle(c->process);
+			if (c->job != NULL)
+				CloseHandle(c->job);
+			free(c);
+			return (pid);
+		}
+		if (!any) {
+			errno = ECHILD;
+			return (-1);
+		}
+		if (options & WNOHANG)
+			return (0);
+		WaitForMultipleObjects(n, handles, FALSE, INFINITE);
+		/* Let the exit callback record the status. */
+		Sleep(1);
+	}
+}
+
+static int
+process_terminating(int signo)
+{
+	switch (signo) {
+	case SIGHUP:
+	case SIGINT:
+	case SIGQUIT:
+	case SIGKILL:
+	case SIGTERM:
+	case SIGUSR1:
+	case SIGUSR2:
+	case SIGALRM:
+	case SIGPIPE:
+		return (1);
+	}
+	return (0);
+}
+
+/*
+ * kill(2). Signals to this process are delivered through the event loop.
+ * Another process cannot be sent a signal: terminating signals end it (and
+ * a child's wait status then shows the signal), the rest are ignored.
+ */
+int
+kill(pid_t pid, int signo)
+{
+	struct child	*c;
+	HANDLE		 h;
+	DWORD		 code;
+
+	if (pid == 0 || pid < -1)
+		return (killpg(pid == 0 ? getpid() : -pid, signo));
+	if (pid == -1 || signo < 0 || signo >= NSIG) {
+		errno = EINVAL;
+		return (-1);
+	}
+	if (pid == getpid()) {
+		if (signo != 0)
+			win32_signal_deliver(signo);
+		return (0);
+	}
+
+	h = OpenProcess(PROCESS_TERMINATE|PROCESS_QUERY_LIMITED_INFORMATION,
+	    FALSE, pid);
+	if (h == NULL) {
+		errno = (GetLastError() == ERROR_ACCESS_DENIED) ? EPERM : ESRCH;
+		return (-1);
+	}
+	if (!GetExitCodeProcess(h, &code) || code != STILL_ACTIVE) {
+		CloseHandle(h);
+		errno = ESRCH;
+		return (-1);
+	}
+	if (signo != 0 && process_terminating(signo)) {
+		AcquireSRWLockExclusive(&child_lock);
+		if ((c = process_find(pid)) != NULL && c->signo == 0)
+			c->signo = signo;
+		ReleaseSRWLockExclusive(&child_lock);
+		if (!TerminateProcess(h, 128 + signo)) {
+			win32_set_errno_win();
+			CloseHandle(h);
+			return (-1);
+		}
+	}
+	CloseHandle(h);
+	return (0);
+}
+
+/* A process group is a child's job object: end the whole tree. */
+int
+killpg(pid_t pgrp, int signo)
+{
+	struct child	*c;
+	HANDLE		 job = NULL;
+
+	if (pgrp == getpid())
+		return (kill(pgrp, signo));
+	AcquireSRWLockExclusive(&child_lock);
+	if ((c = process_find(pgrp)) != NULL) {
+		job = c->job;
+		if (process_terminating(signo) && c->signo == 0)
+			c->signo = signo;
+	}
+	ReleaseSRWLockExclusive(&child_lock);
+	if (job == NULL)
+		return (kill(pgrp, signo));
+	if (signo != 0 && process_terminating(signo) &&
+	    !TerminateJobObject(job, 128 + signo)) {
+		win32_set_errno_win();
+		return (-1);
+	}
+	return (0);
+}
+
+pid_t
+getppid(void)
+{
+	PROCESSENTRY32W	pe;
+	HANDLE		snap;
+	DWORD		self = GetCurrentProcessId();
+	pid_t		ppid = 1;
+
+	snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (snap == INVALID_HANDLE_VALUE)
+		return (ppid);
+	pe.dwSize = sizeof pe;
+	if (Process32FirstW(snap, &pe)) {
+		do {
+			if (pe.th32ProcessID == self) {
+				ppid = pe.th32ParentProcessID;
+				break;
+			}
+		} while (Process32NextW(snap, &pe));
+	}
+	CloseHandle(snap);
+	return (ppid);
+}
+
+int
+setpgid(pid_t pid, pid_t pgid)
+{
+	/* Every child is created in its own job, its group. */
+	return (0);
+}
+
+static wchar_t *
+process_wide(const char *s)
+{
+	wchar_t	*w;
+	int	 n;
+
+	n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+	if (n <= 0)
+		n = 1;
+	w = xcalloc(n, sizeof *w);
+	MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n);
+	return (w);
+}
+
+/* Append one argument quoted for CommandLineToArgvW and the CRTs. */
+static void
+process_quote(char **line, size_t *len, const char *arg)
+{
+	size_t		 need, slashes;
+	const char	*cp;
+	char		*out;
+
+	need = 3 + strlen(arg) * 2;
+	*line = xrealloc(*line, *len + need + 1);
+	out = *line + *len;
+	if (*len != 0)
+		*out++ = ' ';
+	*out++ = '"';
+	for (cp = arg; ; cp++) {
+		slashes = 0;
+		while (*cp == '\\') {
+			slashes++;
+			cp++;
+		}
+		if (*cp == '\0') {
+			while (slashes-- > 0) {
+				*out++ = '\\';
+				*out++ = '\\';
+			}
+			break;
+		}
+		if (*cp == '"') {
+			while (slashes-- > 0) {
+				*out++ = '\\';
+				*out++ = '\\';
+			}
+			*out++ = '\\';
+			*out++ = '"';
+		} else {
+			while (slashes-- > 0)
+				*out++ = '\\';
+			*out++ = *cp;
+		}
+	}
+	*out++ = '"';
+	*out = '\0';
+	*len = out - *line;
+}
+
+static int
+process_is_cmd(const char *file)
+{
+	const char	*base;
+
+	base = strrchr(file, '/');
+	if (base == NULL || strrchr(file, '\\') > base)
+		base = strrchr(file, '\\');
+	base = (base == NULL) ? file : base + 1;
+	return (strcasecmp(base, "cmd.exe") == 0 || strcasecmp(base, "cmd") == 0);
+}
+
+/*
+ * The command line. cmd.exe does its own parsing: "sh -c"-style argv for it
+ * becomes /d /s /c with the command passed through as is.
+ */
+static char *
+process_command_line(const char *file, char *const *argv)
+{
+	char	*line = NULL, *cmdline;
+	size_t	 len = 0;
+	int	 i;
+
+	if (process_is_cmd(file) && argv[1] != NULL &&
+	    strcmp(argv[1], "-c") == 0 && argv[2] != NULL) {
+		process_quote(&line, &len, file);
+		xasprintf(&cmdline, "%s /d /s /c \"%s\"", line, argv[2]);
+		free(line);
+		return (cmdline);
+	}
+	process_quote(&line, &len, file);
+	for (i = 1; argv[i] != NULL; i++)
+		process_quote(&line, &len, argv[i]);
+	return (line);
+}
+
+static int
+process_env_cmp(const void *a, const void *b)
+{
+	return (_wcsicmp(*(wchar_t *const *)a, *(wchar_t *const *)b));
+}
+
+/*
+ * A UTF-16 environment block from a tmux environment, as environ_push
+ * would set it, sorted as Windows wants. Names differing only in case
+ * (Path and PATH) are one variable on Windows; the first in tmux's
+ * (case-sensitive) order wins.
+ */
+static wchar_t *
+process_env_block(struct environ *env)
+{
+	struct environ_entry	 *envent;
+	wchar_t			**vars = NULL, *block, *bp;
+	char			 *s;
+	u_int			  n = 0, i, j;
+	size_t			  len = 1, namelen;
+
+	for (envent = environ_first(env); envent != NULL;
+	    envent = environ_next(envent)) {
+		if (envent->value == NULL || *envent->name == '\0' ||
+		    (envent->flags & ENVIRON_HIDDEN))
+			continue;
+		xasprintf(&s, "%s=%s", envent->name, envent->value);
+		vars = xreallocarray(vars, n + 1, sizeof *vars);
+		vars[n++] = process_wide(s);
+		free(s);
+	}
+	if (n != 0)
+		qsort(vars, n, sizeof *vars, process_env_cmp);
+
+	for (i = 0, j = 0; i < n; i++) {
+		namelen = wcscspn(vars[i], L"=");
+		if (j != 0 && wcscspn(vars[j - 1], L"=") == namelen &&
+		    _wcsnicmp(vars[j - 1], vars[i], namelen) == 0) {
+			free(vars[i]);
+			continue;
+		}
+		vars[j++] = vars[i];
+	}
+	n = j;
+
+	for (i = 0; i < n; i++)
+		len += wcslen(vars[i]) + 1;
+	block = bp = xcalloc(len + 1, sizeof *block);
+	for (i = 0; i < n; i++) {
+		wcscpy(bp, vars[i]);
+		bp += wcslen(vars[i]) + 1;
+		free(vars[i]);
+	}
+	free(vars);
+	return (block);
+}
+
+/* An inheritable duplicate of a tmux fd's handle, or of NUL for -1. */
+static HANDLE
+process_std_handle(int fd, int output)
+{
+	HANDLE			h, dup;
+	SECURITY_ATTRIBUTES	sa;
+
+	if (fd == -1) {
+		memset(&sa, 0, sizeof sa);
+		sa.nLength = sizeof sa;
+		sa.bInheritHandle = TRUE;
+		return (CreateFileW(L"NUL", GENERIC_READ|GENERIC_WRITE,
+		    FILE_SHARE_READ|FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0,
+		    NULL));
+	}
+	if (win32_fd_is_socket(fd))
+		h = (HANDLE)(SOCKET)fd;
+	else
+		h = (HANDLE)_get_osfhandle(fd);
+	if (h == INVALID_HANDLE_VALUE)
+		return (INVALID_HANDLE_VALUE);
+	if (!DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &dup,
+	    0, TRUE, DUPLICATE_SAME_ACCESS))
+		return (INVALID_HANDLE_VALUE);
+	return (dup);
+}
+
+pid_t
+win32_spawn(const struct win32_spawn *sp)
+{
+	STARTUPINFOEXW			 si;
+	PROCESS_INFORMATION		 pi;
+	SIZE_T				 size = 0;
+	HANDLE				 std[3], list[3], job;
+	wchar_t				*wline, *wcwd = NULL, *wenv = NULL;
+	char				*line;
+	u_int				 i, nlist = 0;
+	DWORD				 flags;
+	struct child			*c;
+	int				 saved;
+	BOOL				 ok;
+
+	for (i = 0; i < 3; i++) {
+		std[i] = process_std_handle(sp->fds[i], i != 0);
+		if (std[i] == INVALID_HANDLE_VALUE) {
+			while (i-- > 0)
+				CloseHandle(std[i]);
+			errno = EBADF;
+			return (-1);
+		}
+	}
+	for (i = 0; i < 3; i++) {
+		if (nlist == 0 || (std[i] != list[0] && (nlist < 2 ||
+		    std[i] != list[1])))
+			list[nlist++] = std[i];
+	}
+
+	job = CreateJobObjectW(NULL, NULL);
+
+	memset(&si, 0, sizeof si);
+	si.StartupInfo.cb = sizeof si;
+	si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+	si.StartupInfo.hStdInput = std[0];
+	si.StartupInfo.hStdOutput = std[1];
+	si.StartupInfo.hStdError = std[2];
+	InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+	si.lpAttributeList = xmalloc(size);
+	InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size);
+	UpdateProcThreadAttribute(si.lpAttributeList, 0,
+	    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, list, nlist * sizeof *list,
+	    NULL, NULL);
+
+	line = process_command_line(sp->file, sp->argv);
+	wline = process_wide(line);
+	if (sp->cwd != NULL)
+		wcwd = process_wide(sp->cwd);
+	if (sp->env != NULL)
+		wenv = process_env_block(sp->env);
+
+	flags = CREATE_UNICODE_ENVIRONMENT|EXTENDED_STARTUPINFO_PRESENT|
+	    CREATE_NO_WINDOW;
+	/*
+	 * Started suspended and put in its job before it runs, so nothing it
+	 * starts escapes the job. Not PROC_THREAD_ATTRIBUTE_JOB_LIST: with it
+	 * CreateProcess fails with access denied for a packaged (Store) app.
+	 */
+	if (job != NULL)
+		flags |= CREATE_SUSPENDED;
+	ok = CreateProcessW(NULL, wline, NULL, NULL, TRUE, flags, wenv, wcwd,
+	    &si.StartupInfo, &pi);
+	saved = ok ? 0 : win32_errno_from_win(GetLastError());
+
+	log_debug("%s: %s: %s", __func__, line, ok ? "ok" : strerror(saved));
+	DeleteProcThreadAttributeList(si.lpAttributeList);
+	free(si.lpAttributeList);
+	free(line);
+	free(wline);
+	free(wcwd);
+	free(wenv);
+	for (i = 0; i < 3; i++)
+		CloseHandle(std[i]);
+	if (!ok) {
+		if (job != NULL)
+			CloseHandle(job);
+		errno = saved;
+		return (-1);
+	}
+	if (job != NULL) {
+		if (!AssignProcessToJobObject(job, pi.hProcess)) {
+			log_debug("%s: no job: %lu", __func__, GetLastError());
+			CloseHandle(job);
+			job = NULL;
+		}
+		ResumeThread(pi.hThread);
+	}
+	CloseHandle(pi.hThread);
+
+	c = xcalloc(1, sizeof *c);
+	c->pid = pi.dwProcessId;
+	c->process = pi.hProcess;
+	c->job = job;
+	AcquireSRWLockExclusive(&child_lock);
+	c->next = children;
+	children = c;
+	ReleaseSRWLockExclusive(&child_lock);
+	RegisterWaitForSingleObject(&c->wait, c->process, process_exited, c,
+	    INFINITE, WT_EXECUTEONLYONCE);
+	return (c->pid);
+}
+
+/*
+ * The fork-and-exec in job_run: cwd with the same fallbacks, the job's
+ * environment, stdin and stdout on the job socket, stderr there or NUL.
+ */
+pid_t
+win32_spawn_job(const char *cmd, int argc, char **argv, struct environ *env,
+    const char *cwd, const char *shell, const char *argv0, int fd, int flags)
+{
+	struct win32_spawn	 sp;
+	const char		*home, *shellargv[4];
+	char			**argvp = NULL;
+	pid_t			 pid;
+	struct stat		 sb;
+
+	memset(&sp, 0, sizeof sp);
+	if (cwd != NULL) {
+		if (stat(cwd, &sb) == 0 && S_ISDIR(sb.st_mode))
+			sp.cwd = cwd;
+		else if ((home = find_home()) != NULL)
+			sp.cwd = home;
+		else
+			sp.cwd = "/";
+		environ_set(env, "PWD", 0, "%s", sp.cwd);
+	}
+	sp.env = env;
+	sp.fds[0] = fd;
+	sp.fds[1] = fd;
+	sp.fds[2] = (flags & JOB_SHOWSTDERR) ? fd : -1;
+
+	if (cmd != NULL) {
+		if (flags & JOB_DEFAULTSHELL)
+			environ_set(env, "SHELL", 0, "%s", shell);
+		shellargv[0] = argv0;
+		shellargv[1] = "-c";
+		shellargv[2] = cmd;
+		shellargv[3] = NULL;
+		sp.file = shell;
+		sp.argv = (char *const *)shellargv;
+	} else {
+		argvp = cmd_copy_argv(argc, argv);
+		sp.file = argvp[0];
+		sp.argv = argvp;
+	}
+	pid = win32_spawn(&sp);
+	cmd_free_argv(argc, argvp);
+	return (pid);
+}
+
+/*
+ * The fork-and-exec in pipe-pane: the server's environment, stdin and/or
+ * stdout on the pipe socket, the rest NUL.
+ */
+pid_t
+win32_spawn_pipe(const char *cmd, int fd, int in, int out)
+{
+	struct win32_spawn	 sp;
+	const char		*argv[4];
+
+	memset(&sp, 0, sizeof sp);
+	sp.fds[0] = out ? fd : -1;
+	sp.fds[1] = in ? fd : -1;
+	sp.fds[2] = -1;
+	argv[0] = "sh";
+	argv[1] = "-c";
+	argv[2] = cmd;
+	argv[3] = NULL;
+	sp.file = _PATH_BSHELL;
+	sp.argv = (char *const *)argv;
+	return (win32_spawn(&sp));
+}
+
+/* Git for Windows' install directory, with forward slashes. */
+static const char *
+process_git_root(void)
+{
+	static char	 root[MAX_PATH];
+	static int	 done;
+	char		 git[MAX_PATH], *cp;
+	DWORD		 size = sizeof root, type;
+	HKEY		 key;
+	const char	*subdirs[] = { "/cmd", "/bin", "/mingw64/bin",
+			    "/clangarm64/bin" };
+	u_int		 i;
+	size_t		 len, sublen;
+
+	if (done)
+		return (*root == '\0' ? NULL : root);
+	done = 1;
+
+	if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\GitForWindows", 0,
+	    KEY_READ, &key) == ERROR_SUCCESS) {
+		if (RegQueryValueExA(key, "InstallPath", NULL, &type,
+		    (BYTE *)root, &size) != ERROR_SUCCESS || type != REG_SZ)
+			*root = '\0';
+		RegCloseKey(key);
+	}
+	if (*root == '\0' &&
+	    SearchPathA(NULL, "git.exe", NULL, sizeof git, git, NULL) != 0) {
+		win32_slashes(git);
+		if ((cp = strrchr(git, '/')) != NULL)
+			*cp = '\0';
+		len = strlen(git);
+		for (i = 0; i < nitems(subdirs); i++) {
+			sublen = strlen(subdirs[i]);
+			if (len > sublen &&
+			    strcasecmp(git + len - sublen, subdirs[i]) == 0) {
+				git[len - sublen] = '\0';
+				strlcpy(root, git, sizeof root);
+				break;
+			}
+		}
+	}
+	win32_slashes(root);
+	return (*root == '\0' ? NULL : root);
+}
+
+char	win32_bshell[MAX_PATH];
+
+/* Find the system shell (_PATH_BSHELL). */
+static void
+process_bshell_init(void)
+{
+	const char	*root, *comspec;
+
+	if ((root = process_git_root()) != NULL) {
+		snprintf(win32_bshell, MAX_PATH, "%s/bin/sh.exe", root);
+		if (GetFileAttributesA(win32_bshell) != INVALID_FILE_ATTRIBUTES)
+			return;
+	}
+	if ((comspec = getenv("COMSPEC")) != NULL)
+		strlcpy(win32_bshell, comspec, MAX_PATH);
+	else
+		strlcpy(win32_bshell, "C:/Windows/System32/cmd.exe", MAX_PATH);
+	win32_slashes(win32_bshell);
+}
+
+/*
+ * An MSYS-style $SHELL (/usr/bin/bash, as Git Bash sets it) is rewritten to
+ * the Windows path of the same program under Git for Windows, so getshell
+ * and default-shell see an absolute path they can run.
+ */
+static void
+process_shell_init(void)
+{
+	const char	*shell, *root;
+	char		 path[MAX_PATH];
+
+	process_bshell_init();
+
+	shell = getenv("SHELL");
+	if (shell != NULL && win32_path_absolute(shell)) {
+		strlcpy(path, shell, sizeof path);
+		win32_slashes(path);
+		setenv("SHELL", path, 1);
+		return;
+	}
+	if (shell == NULL || *shell != '/' || shell[1] == '/')
+		return;
+	if ((root = process_git_root()) == NULL)
+		return;
+	snprintf(path, sizeof path, "%s%s.exe", root, shell);
+	if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
+		snprintf(path, sizeof path, "%s%s", root, shell);
+		if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES)
+			return;
+	}
+	setenv("SHELL", path, 1);
+}
+#pragma section(".CRT$XCU", read)
+__declspec(allocate(".CRT$XCU")) __attribute__((used))
+static void (*process_shell_init_p)(void) = process_shell_init;
