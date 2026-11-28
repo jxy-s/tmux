@@ -804,34 +804,30 @@ win32_spawn(const struct win32_spawn *sp)
 }
 
 /*
- * The fork-and-exec in job_run: cwd with the same fallbacks, the job's
- * environment, stdin and stdout on the job socket, stderr there or NUL.
+ * What job_run's child branch does before exec: cwd with the same
+ * fallbacks, PWD, SHELL for default-shell commands, and the argv: the
+ * command under shell -c, or the arguments run directly. *argvp is a copy
+ * to free with cmd_free_argv, or NULL.
  */
-pid_t
-win32_spawn_job(const char *cmd, int argc, char **argv, struct environ *env,
-    const char *cwd, const char *shell, const char *argv0, int fd, int flags)
+static void
+process_job(struct win32_spawn *sp, const char *cmd, int argc, char **argv,
+    struct environ *env, const char *cwd, const char *shell,
+    const char *argv0, int flags, const char *shellargv[4], char ***argvp)
 {
-	struct win32_spawn	 sp;
-	const char		*home, *shellargv[4];
-	char			**argvp = NULL;
-	pid_t			 pid;
-	struct stat		 sb;
+	const char	*home;
+	struct stat	 sb;
 
-	memset(&sp, 0, sizeof sp);
+	*argvp = NULL;
 	if (cwd != NULL) {
 		if (stat(cwd, &sb) == 0 && S_ISDIR(sb.st_mode))
-			sp.cwd = cwd;
+			sp->cwd = cwd;
 		else if ((home = find_home()) != NULL)
-			sp.cwd = home;
+			sp->cwd = home;
 		else
-			sp.cwd = "/";
-		environ_set(env, "PWD", 0, "%s", sp.cwd);
+			sp->cwd = "/";
+		environ_set(env, "PWD", 0, "%s", sp->cwd);
 	}
-	sp.env = env;
-	sp.fds[0] = fd;
-	sp.fds[1] = fd;
-	sp.fds[2] = (flags & JOB_SHOWSTDERR) ? fd : -1;
-
+	sp->env = env;
 	if (cmd != NULL) {
 		if (flags & JOB_DEFAULTSHELL)
 			environ_set(env, "SHELL", 0, "%s", shell);
@@ -839,16 +835,58 @@ win32_spawn_job(const char *cmd, int argc, char **argv, struct environ *env,
 		shellargv[1] = "-c";
 		shellargv[2] = cmd;
 		shellargv[3] = NULL;
-		sp.file = shell;
-		sp.argv = (char *const *)shellargv;
+		sp->file = shell;
+		sp->argv = (char *const *)shellargv;
 	} else {
-		argvp = cmd_copy_argv(argc, argv);
-		sp.file = argvp[0];
-		sp.argv = argvp;
+		*argvp = cmd_copy_argv(argc, argv);
+		sp->file = (*argvp)[0];
+		sp->argv = *argvp;
 	}
+}
+
+/* job_run without a pty: stdin and stdout on the job socket. */
+pid_t
+win32_spawn_job(const char *cmd, int argc, char **argv, struct environ *env,
+    const char *cwd, const char *shell, const char *argv0, int fd, int flags)
+{
+	struct win32_spawn	 sp;
+	const char		*shellargv[4];
+	char			**argvp;
+	pid_t			 pid;
+
+	memset(&sp, 0, sizeof sp);
+	process_job(&sp, cmd, argc, argv, env, cwd, shell, argv0, flags,
+	    shellargv, &argvp);
+	sp.fds[0] = fd;
+	sp.fds[1] = fd;
+	sp.fds[2] = (flags & JOB_SHOWSTDERR) ? fd : -1;
 	pid = win32_spawn(&sp);
 	if (argvp != NULL)
 		cmd_free_argv(argc, argvp);
+	return (pid);
+}
+
+/* job_run with a pty (JOB_PTY, popups): on a pseudoconsole. */
+pid_t
+win32_spawn_job_pty(const char *cmd, int argc, char **argv,
+    struct environ *env, const char *cwd, const char *shell,
+    const char *argv0, const struct winsize *ws, int *master, char *tty)
+{
+	struct win32_spawn	 sp;
+	struct pty		*pty;
+	const char		*shellargv[4];
+	char			**argvp;
+	pid_t			 pid;
+
+	memset(&sp, 0, sizeof sp);
+	if ((pty = win32_pty_prepare(ws, &sp)) == NULL)
+		return (-1);
+	process_job(&sp, cmd, argc, argv, env, cwd, shell, argv0, JOB_PTY,
+	    shellargv, &argvp);
+	pid = win32_spawn(&sp);
+	if (argvp != NULL)
+		cmd_free_argv(argc, argvp);
+	*master = win32_pty_started(pty, pid, tty, TTY_NAME_MAX);
 	return (pid);
 }
 
