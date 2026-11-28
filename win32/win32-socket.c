@@ -50,12 +50,16 @@ static const struct sockaddr *
 socket_address(const struct sockaddr *sa, socklen_t len,
     struct sockaddr_un *copy)
 {
-	char	*cp;
+	char		*cp, buf[sizeof copy->sun_path];
+	const char	*path;
 
 	if (sa->sa_family != AF_UNIX || len > (socklen_t)sizeof *copy)
 		return (sa);
 	memset(copy, 0, sizeof *copy);
 	memcpy(copy, sa, len);
+	path = win32_path(copy->sun_path, buf, sizeof buf);
+	if (path != copy->sun_path)
+		strlcpy(copy->sun_path, path, sizeof copy->sun_path);
 	for (cp = copy->sun_path; *cp != '\0'; cp++) {
 		if (*cp == '/')
 			*cp = '\\';
@@ -179,9 +183,7 @@ socket_pair(int domain, int type, int threaded, int fds[2])
 {
 	static volatile LONG	 counter;
 	struct sockaddr_un	 sa;
-	char			 dir[MAX_PATH];
 	int			 listener = -1, saved;
-	DWORD			 n;
 
 	if (domain != AF_UNIX || type != SOCK_STREAM) {
 		errno = EOPNOTSUPP;
@@ -189,15 +191,10 @@ socket_pair(int domain, int type, int threaded, int fds[2])
 	}
 	fds[0] = fds[1] = -1;
 
-	n = GetTempPathA(sizeof dir, dir);
-	if (n == 0 || n >= sizeof dir) {
-		errno = ENAMETOOLONG;
-		return (-1);
-	}
 	memset(&sa, 0, sizeof sa);
 	sa.sun_family = AF_UNIX;
 	if ((size_t)snprintf(sa.sun_path, sizeof sa.sun_path,
-	    "%stmux-sp-%lu-%lu-%ld", dir, GetCurrentProcessId(),
+	    "%s/tmux-sp-%lu-%lu-%ld", win32_temp_dir(), GetCurrentProcessId(),
 	    GetTickCount(), InterlockedIncrement(&counter)) >=
 	    sizeof sa.sun_path) {
 		errno = ENAMETOOLONG;

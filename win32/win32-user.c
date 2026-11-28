@@ -416,9 +416,9 @@ win32_stat(const char *path, struct stat *sb)
 {
 	struct _stat64	crt;
 	DWORD		attributes;
+	char		buf[PATH_MAX];
 
-	if (strcmp(path, "/dev/null") == 0)
-		path = "NUL";
+	path = win32_path(path, buf, sizeof buf);
 	if (_stat64(path, &crt) == 0)
 		user_copy_stat(&crt, sb);
 	else {
@@ -511,7 +511,9 @@ win32_protect_path(const char *path, int dir)
 	PACL			dacl;
 	DWORD			error;
 	PSID			self;
+	char			buf[PATH_MAX];
 
+	path = win32_path(path, buf, sizeof buf);
 	if (user_private_sd(&sd, &dacl, dir) != 0) {
 		win32_set_errno_win();
 		return (-1);
@@ -535,7 +537,9 @@ mkdir(const char *path, mode_t mode)
 	SECURITY_DESCRIPTOR	 sd;
 	PACL			 dacl = NULL;
 	BOOL			 ok;
+	char			 buf[PATH_MAX];
 
+	path = win32_path(path, buf, sizeof buf);
 	if ((mode & (S_IRWXG|S_IRWXO)) == 0) {
 		if (user_private_sd(&sd, &dacl, 1) != 0) {
 			win32_set_errno_win();
@@ -557,7 +561,9 @@ int
 chmod(const char *path, mode_t mode)
 {
 	DWORD	attributes;
+	char	buf[PATH_MAX];
 
+	path = win32_path(path, buf, sizeof buf);
 	if ((attributes = GetFileAttributesA(path)) ==
 	    INVALID_FILE_ATTRIBUTES) {
 		win32_set_errno_win();
