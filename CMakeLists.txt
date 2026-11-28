@@ -141,9 +141,11 @@ add_executable(tmux
 	${TMUX_COMPAT_SOURCES}
 	win32/osdep-win32.c
 	win32/win32-compat.c
+	win32/win32-daemon.c
 	win32/win32-error.c
 	win32/win32-event.c
 	win32/win32-fd.c
+	win32/win32-glob.c
 	win32/win32-process.c
 	win32/win32-signal.c
 	win32/win32-socket.c
