@@ -114,6 +114,21 @@ typedef int		 socklen_t_unused;
 #define setvbuf(f, buf, mode, size) win32_setvbuf(f, buf, mode, size)
 int	 win32_setvbuf(FILE *, char *, int, size_t);
 
+/*
+ * strftime as glibc's: unknown conversions are copied through (the CRT's
+ * rejects the whole format), and %s, %k, %l and %P are understood.
+ */
+#define strftime(s, max, fmt, tm) win32_strftime(s, max, fmt, tm)
+size_t	 win32_strftime(char *, size_t, const char *, const struct tm *);
+
+/*
+ * A stable qsort, as glibc's merge sort is in practice: the CRT's is not,
+ * and tmux's sort comparisons can tie (sort.c).
+ */
+#define qsort(base, n, size, cmp) win32_qsort(base, n, size, cmp)
+void	 win32_qsort(void *, size_t, size_t,
+	     int (*)(const void *, const void *));
+
 /* fopen with path translation (win32-path.c) and always binary. */
 #define fopen(path, mode) win32_fopen(path, mode)
 FILE	*win32_fopen(const char *, const char *);
