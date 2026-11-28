@@ -891,7 +891,7 @@ win32_spawn_job_pty(const char *cmd, int argc, char **argv,
 	pid_t			 pid;
 
 	memset(&sp, 0, sizeof sp);
-	if ((pty = win32_pty_prepare(ws, &sp)) == NULL)
+	if ((pty = win32_pty_prepare(ws, &sp, env)) == NULL)
 		return (-1);
 	process_job(&sp, cmd, argc, argv, env, cwd, shell, argv0, JOB_PTY,
 	    shellargv, &argvp);
