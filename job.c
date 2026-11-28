@@ -113,7 +113,12 @@ job_run(const char *cmd, int argc, char **argv, struct environ *e,
 		memset(&ws, 0, sizeof ws);
 		ws.ws_col = sx;
 		ws.ws_row = sy;
+#ifdef _WIN32
+		pid = win32_spawn_job_pty(cmd, argc, argv, env, cwd, shell,
+		    argv0, &ws, &master, tty);
+#else
 		pid = fdforkpty(ptm_fd, &master, tty, NULL, &ws);
+#endif
 	} else {
 		if (socketpair(AF_UNIX, SOCK_STREAM, PF_UNSPEC, out) != 0)
 			goto fail;
