@@ -20,7 +20,6 @@
  */
 
 #include <sys/types.h>
-#include <sys/wait.h>
 
 #include <glob.h>
 #include <termios.h>
@@ -42,41 +41,6 @@ pid_t
 fork(void)
 {
 	return (stub_enosys());
-}
-
-pid_t
-waitpid(pid_t pid, int *status, int options)
-{
-	errno = ECHILD;
-	return (-1);
-}
-
-int
-kill(pid_t pid, int sig)
-{
-	if (pid == getpid()) {
-		win32_signal_deliver(sig);
-		return (0);
-	}
-	return (stub_enosys());
-}
-
-int
-killpg(pid_t pgrp, int sig)
-{
-	return (stub_enosys());
-}
-
-int
-setpgid(pid_t pid, pid_t pgid)
-{
-	return (stub_enosys());
-}
-
-pid_t
-getppid(void)
-{
-	return (1);
 }
 
 int
