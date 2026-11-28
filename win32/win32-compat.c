@@ -44,11 +44,26 @@ char **environ;
  * does, instead of terminating the process. Debug CRT reports go to stderr,
  * never a message box.
  */
+static int
+locale_unset(const char *name)
+{
+	const char	*value = getenv(name);
+
+	return (value == NULL || *value == '\0');
+}
+
 static void
 compat_init(void)
 {
 	environ = _environ;
 	_set_invalid_parameter_handler(win32_ignore_parameter);
+	/*
+	 * Windows has no locale variables, but its consoles are UTF-8 (the
+	 * client proxy sets the code page), so say so where tmux looks.
+	 */
+	if (locale_unset("LC_ALL") && locale_unset("LC_CTYPE") &&
+	    locale_unset("LANG"))
+		setenv("LANG", "C.UTF-8", 1);
 	/* Unix has no text mode: no CRLF translation on the standard fds. */
 	_setmode(STDIN_FILENO, _O_BINARY);
 	_setmode(STDOUT_FILENO, _O_BINARY);
