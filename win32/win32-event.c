@@ -155,6 +155,21 @@ bridge_get(int fd, int flags)
 }
 
 /*
+ * A socket bridged both ways to a duplicate of a CRT fd, for passing the
+ * fd to another process (win32-fdpass.c). The duplicate is never closed
+ * by tmux, so the bridge lasts until exit.
+ */
+int
+win32_bridge_fd(int fd)
+{
+	int	dup;
+
+	if ((dup = _dup(fd)) == -1)
+		return (-1);
+	return (bridge_get(dup, BRIDGE_READ|BRIDGE_WRITE));
+}
+
+/*
  * Called by close() for a CRT fd: drain and remove its bridge, if any. The
  * reader thread may be blocked in a read on the fd; cancel it and let it
  * end on its own.

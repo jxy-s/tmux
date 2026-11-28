@@ -16,7 +16,7 @@
 
 /*
  * BSD sockets over Winsock AF_UNIX: errno instead of WSAGetLastError,
- * registered fds, socketpair, sendmsg/recvmsg without descriptor passing,
+ * registered fds, socketpair (descriptor passing is in win32-fdpass.c),
  * and getpeereid from the peer's process token.
  */
 
@@ -93,13 +93,15 @@ socket_create(int domain, int type, int protocol, DWORD flags)
 }
 
 /*
- * Sockets are synchronous handles unless asked otherwise: children may be
- * given them as standard handles and use ReadFile without an OVERLAPPED.
+ * Sockets are overlapped handles: I/O on a synchronous handle is
+ * serialized, so a thread blocked in recv would hold up another thread's
+ * send on the same socket. Children never get sockets (win32-process.c
+ * gives them pipes).
  */
 int
 win32_socket(int domain, int type, int protocol)
 {
-	return (socket_create(domain, type, protocol, 0));
+	return (socket_create(domain, type, protocol, WSA_FLAG_OVERLAPPED));
 }
 
 int
@@ -173,13 +175,10 @@ win32_shutdown(int fd, int how)
 
 /*
  * Winsock has no socketpair. Connect two AF_UNIX stream sockets through a
- * listener on a private path that is removed straight away. With threaded
- * set, fds[1] (accepted, so taking the listener's flags) is an overlapped
- * handle: I/O on a synchronous handle is serialized, so a thread blocked in
- * recv on it would hold up another thread's send.
+ * listener on a private path that is removed straight away.
  */
 static int
-socket_pair(int domain, int type, int threaded, int fds[2])
+socket_pair(int domain, int type, int fds[2])
 {
 	static volatile LONG	 counter;
 	struct sockaddr_un	 sa;
@@ -201,9 +200,7 @@ socket_pair(int domain, int type, int threaded, int fds[2])
 		return (-1);
 	}
 
-	listener = socket_create(AF_UNIX, SOCK_STREAM, 0,
-	    threaded ? WSA_FLAG_OVERLAPPED : 0);
-	if (listener == -1)
+	if ((listener = win32_socket(AF_UNIX, SOCK_STREAM, 0)) == -1)
 		goto fail;
 	if (win32_bind(listener, (struct sockaddr *)&sa, sizeof sa) != 0)
 		goto fail;
@@ -234,11 +231,11 @@ fail:
 	return (-1);
 }
 
-/* A socketpair for win32/ code, fds[1] used by threads. */
+/* A socketpair for win32/ code, not seen by server start by replay. */
 int
 win32_socketpair(int fds[2])
 {
-	return (socket_pair(AF_UNIX, SOCK_STREAM, 1, fds));
+	return (socket_pair(AF_UNIX, SOCK_STREAM, fds));
 }
 
 /* Upstream's socketpair; server start by replay watches it. */
@@ -247,62 +244,10 @@ socketpair(int domain, int type, int protocol, int fds[2])
 {
 	if (win32_daemon_replaying())
 		return (win32_daemon_socketpair(fds));
-	if (socket_pair(domain, type, 0, fds) != 0)
+	if (socket_pair(domain, type, fds) != 0)
 		return (-1);
 	win32_daemon_pair(fds);
 	return (0);
-}
-
-/*
- * Descriptor passing (SCM_RIGHTS) does not exist on Windows; control data is
- * dropped on send and never returned on receive.
- */
-ssize_t
-sendmsg(int fd, const struct msghdr *msg, int flags)
-{
-	WSABUF	bufs[IOV_MAX];
-	DWORD	sent;
-	int	i;
-
-	if (msg->msg_iovlen < 0 || msg->msg_iovlen > IOV_MAX) {
-		errno = EINVAL;
-		return (-1);
-	}
-	for (i = 0; i < msg->msg_iovlen; i++) {
-		bufs[i].buf = msg->msg_iov[i].iov_base;
-		bufs[i].len = (ULONG)msg->msg_iov[i].iov_len;
-	}
-	if (WSASend((SOCKET)fd, bufs, msg->msg_iovlen, &sent, 0, NULL,
-	    NULL) != 0) {
-		win32_set_errno_wsa();
-		return (-1);
-	}
-	return (sent);
-}
-
-ssize_t
-recvmsg(int fd, struct msghdr *msg, int flags)
-{
-	WSABUF	bufs[IOV_MAX];
-	DWORD	received, wsaflags = 0;
-	int	i;
-
-	if (msg->msg_iovlen < 0 || msg->msg_iovlen > IOV_MAX) {
-		errno = EINVAL;
-		return (-1);
-	}
-	for (i = 0; i < msg->msg_iovlen; i++) {
-		bufs[i].buf = msg->msg_iov[i].iov_base;
-		bufs[i].len = (ULONG)msg->msg_iov[i].iov_len;
-	}
-	if (WSARecv((SOCKET)fd, bufs, msg->msg_iovlen, &received, &wsaflags,
-	    NULL, NULL) != 0) {
-		win32_set_errno_wsa();
-		return (-1);
-	}
-	msg->msg_controllen = 0;
-	msg->msg_flags = 0;
-	return (received);
 }
 
 int
