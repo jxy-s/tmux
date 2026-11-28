@@ -53,6 +53,22 @@ struct msghdr {
 #define CMSG_FIRSTHDR(mhdr)							((mhdr)->msg_controllen >= sizeof(struct cmsghdr) ?			    (struct cmsghdr *)(mhdr)->msg_control : NULL)
 #define CMSG_NXTHDR(mhdr, cmsg)	NULL
 
+/* The Winsock calls, with errno and fd registration. */
+int	 win32_socket(int, int, int);
+int	 win32_accept(int, struct sockaddr *, socklen_t *);
+int	 win32_connect(int, const struct sockaddr *, socklen_t);
+int	 win32_bind(int, const struct sockaddr *, socklen_t);
+int	 win32_listen(int, int);
+int	 win32_shutdown(int, int);
+#ifndef WIN32_SOCKET_INTERNAL
+#define socket(d, t, p)		win32_socket(d, t, p)
+#define accept(fd, sa, len)	win32_accept(fd, sa, len)
+#define connect(fd, sa, len)	win32_connect(fd, sa, len)
+#define bind(fd, sa, len)	win32_bind(fd, sa, len)
+#define listen(fd, n)		win32_listen(fd, n)
+#define shutdown(fd, how)	win32_shutdown(fd, how)
+#endif
+
 ssize_t	 sendmsg(int, const struct msghdr *, int);
 ssize_t	 recvmsg(int, struct msghdr *, int);
 int	 socketpair(int, int, int, int[2]);

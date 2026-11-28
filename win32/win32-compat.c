@@ -26,20 +26,39 @@
 #include <libgen.h>
 #include <string.h>
 #include <time.h>
+#ifdef _DEBUG
+#include <crtdbg.h>
+#endif
 #include <unistd.h>
 
 #include "tmux.h"
+#include "win32.h"
+
+#include <winioctl.h>
 
 char **environ;
 
+/*
+ * Process setup before main. A CRT call given a bad argument (a closed fd,
+ * an unknown strftime conversion) returns an error with errno set, as POSIX
+ * does, instead of terminating the process. Debug CRT reports go to stderr,
+ * never a message box.
+ */
 static void
-environ_init(void)
+compat_init(void)
 {
 	environ = _environ;
+	_set_invalid_parameter_handler(win32_ignore_parameter);
+#ifdef _DEBUG
+	_CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+	_CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+	_CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+	_CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+#endif
 }
 #pragma section(".CRT$XCU", read)
 __declspec(allocate(".CRT$XCU")) __attribute__((used))
-static void (*environ_init_p)(void) = environ_init;
+static void (*compat_init_p)(void) = compat_init;
 
 int
 setenv(const char *name, const char *value, int overwrite)
@@ -465,13 +484,17 @@ open(const char *path, int flags, ...)
 		path = "NUL";
 	fd = _open(path, crtflags, (mode & S_IWUSR) ? _S_IREAD|_S_IWRITE :
 	    _S_IREAD);
-	return (fd);
+	return (win32_fd_crt(fd));
 }
 
 int
 pipe(int fds[2])
 {
-	return (_pipe(fds, 65536, _O_BINARY|_O_NOINHERIT));
+	if (_pipe(fds, 65536, _O_BINARY|_O_NOINHERIT) != 0)
+		return (-1);
+	fds[0] = win32_fd_crt(fds[0]);
+	fds[1] = win32_fd_crt(fds[1]);
+	return (0);
 }
 
 ssize_t
@@ -508,6 +531,115 @@ writev(int fd, const struct iovec *iov, int iovcnt)
 	return (total);
 }
 
+/* Paths use forward slashes, as tmux joins them with '/'. */
+void
+win32_slashes(char *path)
+{
+	for (; *path != '\0'; path++) {
+		if (*path == '\\')
+			*path = '/';
+	}
+}
+
+/* A drive (C:/ or C:\) or UNC (//server or \\server) absolute path. */
+int
+win32_path_absolute(const char *path)
+{
+	if (isalpha((u_char)path[0]) && path[1] == ':' &&
+	    (path[2] == '/' || path[2] == '\\'))
+		return (1);
+	if ((path[0] == '/' || path[0] == '\\') &&
+	    (path[1] == '/' || path[1] == '\\'))
+		return (1);
+	return (0);
+}
+
+char *
+getcwd(char *buf, size_t size)
+{
+	if (_getcwd(buf, (int)size) == NULL)
+		return (NULL);
+	win32_slashes(buf);
+	return (buf);
+}
+
+/*
+ * Can the program be started? An app execution alias (how Store apps such
+ * as pwsh are on PATH) exists even when its package is gone; it names its
+ * target, which must exist. The reparse data after the version is NUL
+ * separated: package, app ID, target. Starting the program to find out
+ * would cost a packaged app's slow process creation on every command.
+ */
+static int
+compat_can_start(const char *path)
+{
+	static DWORD	 buf[MAXIMUM_REPARSE_DATA_BUFFER_SIZE / sizeof(DWORD)];
+	HANDLE		 h;
+	DWORD		 n, attributes;
+	wchar_t		*s, *end;
+	u_int		 i;
+
+	attributes = GetFileAttributesA(path);
+	if (attributes == INVALID_FILE_ATTRIBUTES)
+		return (0);
+	if (~attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+		return (1);
+	h = CreateFileA(path, 0, FILE_SHARE_READ|FILE_SHARE_WRITE|
+	    FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+	    FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		return (0);
+	if (!DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0, buf,
+	    sizeof buf, &n, NULL)) {
+		CloseHandle(h);
+		return (0);
+	}
+	CloseHandle(h);
+	if (buf[0] != IO_REPARSE_TAG_APPEXECLINK)
+		return (1);
+	/* Tag, length and reserved, then the version. */
+	s = (wchar_t *)&buf[3];
+	end = (wchar_t *)((char *)buf + n);
+	for (i = 0; i < 2 && s < end; i++)
+		s += wcsnlen(s, end - s) + 1;
+	if (s >= end || wcsnlen(s, end - s) == (size_t)(end - s))
+		return (0);
+	return (GetFileAttributesW(s) != INVALID_FILE_ATTRIBUTES);
+}
+
+/*
+ * The pane shell when $SHELL is unset or unusable, standing in for the
+ * passwd login shell: pwsh, else Windows PowerShell, else %COMSPEC%; the
+ * first that is found and can be started.
+ */
+const char *
+win32_login_shell(void)
+{
+	static char	 shell[MAX_PATH];
+	const char	*names[] = { "pwsh.exe", "powershell.exe" }, *comspec;
+	const char	*path;
+	u_int		 i;
+
+	if (*shell != '\0')
+		return (shell);
+	/* Only PATH: with no path SearchPath also tries the current directory. */
+	path = getenv("PATH");
+	for (i = 0; i < nitems(names); i++) {
+		if (path != NULL && SearchPathA(path, names[i], NULL,
+		    sizeof shell, shell, NULL) != 0 && compat_can_start(shell))
+			break;
+	}
+	if (i == nitems(names)) {
+		if ((comspec = getenv("COMSPEC")) != NULL)
+			strlcpy(shell, comspec, sizeof shell);
+		else
+			strlcpy(shell, "C:\\Windows\\System32\\cmd.exe",
+			    sizeof shell);
+	}
+	win32_slashes(shell);
+	return (shell);
+}
+
 char *
 realpath(const char *path, char *resolved)
 {
@@ -523,6 +655,7 @@ realpath(const char *path, char *resolved)
 		errno = ENOENT;
 		return (NULL);
 	}
+	win32_slashes(buf);
 	if (resolved == NULL)
 		return (strdup(buf));
 	strlcpy(resolved, buf, PATH_MAX);
@@ -546,11 +679,6 @@ getpagesize(void)
 	return (si.dwPageSize);
 }
 
-int
-lstat(const char *path, struct stat *sb)
-{
-	return (stat(path, sb));
-}
 
 int
 mkstemp(char *template)
@@ -562,5 +690,25 @@ mkstemp(char *template)
 		return (-1);
 	fd = _open(template, _O_RDWR|_O_CREAT|_O_EXCL|_O_BINARY,
 	    _S_IREAD|_S_IWRITE);
-	return (fd);
+	return (win32_fd_crt(fd));
+}
+
+#undef setvbuf
+int
+win32_setvbuf(FILE *f, char *buf, int mode, size_t size)
+{
+	if (mode == _IOLBF)
+		return (setvbuf(f, NULL, _IONBF, 0));
+	if (mode == _IOFBF && size < 2)
+		size = BUFSIZ;
+	return (setvbuf(f, buf, mode, size));
+}
+
+/* The CRT's access takes only F_OK, W_OK and R_OK. */
+int
+access(const char *path, int mode)
+{
+	if (strcmp(path, "/dev/null") == 0)
+		path = "NUL";
+	return (_access(path, mode & (W_OK|R_OK)));
 }
