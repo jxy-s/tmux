@@ -25,11 +25,9 @@
 #include <sys/wait.h>
 
 #include <glob.h>
-#include <curses.h>
 #include <grp.h>
 #include <poll.h>
 #include <pwd.h>
-#include <term.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -40,48 +38,6 @@ stub_enosys(void)
 {
 	errno = ENOSYS;
 	return (-1);
-}
-
-/* Terminfo. */
-
-TERMINAL	*cur_term;
-
-int
-setupterm(const char *term, int fd, int *errret)
-{
-	if (errret != NULL)
-		*errret = 0;
-	return (ERR);
-}
-
-int
-del_curterm(TERMINAL *t)
-{
-	return (OK);
-}
-
-char *
-tigetstr(const char *name)
-{
-	return ((char *)-1);
-}
-
-int
-tigetnum(const char *name)
-{
-	return (-2);
-}
-
-int
-tigetflag(const char *name)
-{
-	return (-1);
-}
-
-char *
-tiparm_s(int expected, int mask, const char *str, ...)
-{
-	return (NULL);
 }
 
 /* IPC. */
