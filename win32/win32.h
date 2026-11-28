@@ -64,6 +64,9 @@ const char *win32_path_cwd(void);
 const char *win32_temp_dir(void);
 
 /* win32-pty.c */
+struct pty;
+struct pty *win32_pty_prepare(const struct winsize *, struct win32_spawn *);
+int	 win32_pty_started(struct pty *, pid_t, char *, size_t);
 int	 win32_pty_is(int);
 int	 win32_pty_resize(int, const struct winsize *);
 void	 win32_pty_close(int);
