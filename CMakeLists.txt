@@ -141,8 +141,12 @@ add_executable(tmux
 	${TMUX_COMPAT_SOURCES}
 	win32/osdep-win32.c
 	win32/win32-compat.c
+	win32/win32-error.c
+	win32/win32-fd.c
+	win32/win32-socket.c
 	win32/win32-stubs.c
 	win32/win32-terminfo.c
+	win32/win32-user.c
 )
 
 target_include_directories(tmux PRIVATE
@@ -155,6 +159,7 @@ target_include_directories(tmux PRIVATE
 target_compile_definitions(tmux PRIVATE
 	TMUX_VERSION="${TMUX_VERSION}"
 	TMUX_CONF="~/.tmux.conf:$XDG_CONFIG_HOME/tmux/tmux.conf:~/.config/tmux/tmux.conf"
+	TMUX_SOCK="$TMUX_TMPDIR:$LOCALAPPDATA"
 	TMUX_LOCK_CMD="lock -np"
 	TMUX_MOUSE=1
 	HAVE_EVENT2_EVENT_H
