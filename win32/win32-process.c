@@ -409,10 +409,11 @@ process_resolve(const char *file, struct environ *env)
 {
 	struct environ_entry	*envent;
 	const char		*path, *exts[] = { "", ".exe", ".com" };
-	char			*copy, *dir, *next, *try;
+	char			*copy, *dir, *next, *try, buf[PATH_MAX];
 	u_int			 i;
 
 	if (strpbrk(file, "/\\:") != NULL) {
+		file = win32_path(file, buf, sizeof buf);
 		for (i = 0; i < nitems(exts); i++) {
 			xasprintf(&try, "%s%s", file, exts[i]);
 			if (process_file_exists(try))
@@ -541,7 +542,7 @@ win32_spawn(const struct win32_spawn *sp)
 	HANDLE				 job;
 	wchar_t				*wfile, *wline, *wcwd = NULL;
 	wchar_t				*wenv = NULL;
-	char				*file, *line;
+	char				*file, *line, cwdbuf[PATH_MAX];
 	u_int				 i, nlist = 0;
 	DWORD				 flags;
 	struct child			*c;
@@ -602,7 +603,7 @@ win32_spawn(const struct win32_spawn *sp)
 	wline = process_wide(line);
 	wfile = process_wide(file);
 	if (sp->cwd != NULL)
-		wcwd = process_wide(sp->cwd);
+		wcwd = process_wide(win32_path(sp->cwd, cwdbuf, sizeof cwdbuf));
 	if (sp->env != NULL)
 		wenv = process_env_block(sp->env);
 
@@ -742,51 +743,6 @@ win32_spawn_pipe(const char *cmd, int fd, int in, int out)
 	return (win32_spawn(&sp));
 }
 
-/* Git for Windows' install directory, with forward slashes. */
-static const char *
-process_git_root(void)
-{
-	static char	 root[MAX_PATH];
-	static int	 done;
-	char		 git[MAX_PATH], *cp;
-	DWORD		 size = sizeof root, type;
-	HKEY		 key;
-	const char	*subdirs[] = { "/cmd", "/bin", "/mingw64/bin",
-			    "/clangarm64/bin" };
-	u_int		 i;
-	size_t		 len, sublen;
-
-	if (done)
-		return (*root == '\0' ? NULL : root);
-	done = 1;
-
-	if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\GitForWindows", 0,
-	    KEY_READ, &key) == ERROR_SUCCESS) {
-		if (RegQueryValueExA(key, "InstallPath", NULL, &type,
-		    (BYTE *)root, &size) != ERROR_SUCCESS || type != REG_SZ)
-			*root = '\0';
-		RegCloseKey(key);
-	}
-	if (*root == '\0' &&
-	    SearchPathA(NULL, "git.exe", NULL, sizeof git, git, NULL) != 0) {
-		win32_slashes(git);
-		if ((cp = strrchr(git, '/')) != NULL)
-			*cp = '\0';
-		len = strlen(git);
-		for (i = 0; i < nitems(subdirs); i++) {
-			sublen = strlen(subdirs[i]);
-			if (len > sublen &&
-			    strcasecmp(git + len - sublen, subdirs[i]) == 0) {
-				git[len - sublen] = '\0';
-				strlcpy(root, git, sizeof root);
-				break;
-			}
-		}
-	}
-	win32_slashes(root);
-	return (*root == '\0' ? NULL : root);
-}
-
 char	win32_bshell[MAX_PATH];
 
 /* Find the system shell (_PATH_BSHELL). */
@@ -795,7 +751,7 @@ process_bshell_init(void)
 {
 	const char	*root, *comspec;
 
-	if ((root = process_git_root()) != NULL) {
+	if ((root = win32_git_root()) != NULL) {
 		snprintf(win32_bshell, MAX_PATH, "%s/bin/sh.exe", root);
 		if (GetFileAttributesA(win32_bshell) != INVALID_FILE_ATTRIBUTES)
 			return;
@@ -829,7 +785,7 @@ process_shell_init(void)
 	}
 	if (shell == NULL || *shell != '/' || shell[1] == '/')
 		return;
-	if ((root = process_git_root()) == NULL)
+	if ((root = win32_git_root()) == NULL)
 		return;
 	snprintf(path, sizeof path, "%s%s.exe", root, shell);
 	if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
