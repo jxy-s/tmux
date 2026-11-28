@@ -794,3 +794,23 @@ win32_fopen(const char *path, const char *mode)
 	}
 	return (f);
 }
+
+/*
+ * There is no pty master device; spawn.c and job.c open pseudoconsoles
+ * directly (win32-pty.c). The value is never used, as in compat's own
+ * getptmfd for systems without one.
+ */
+int
+getptmfd(void)
+{
+	return (INT_MAX);
+}
+
+/*
+ * Children inherit only the handles win32_spawn lists, so there is nothing
+ * to close.
+ */
+void
+closefrom(int lowfd)
+{
+}
