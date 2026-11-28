@@ -152,7 +152,6 @@ add_executable(tmux
 	win32/win32-pty.c
 	win32/win32-signal.c
 	win32/win32-socket.c
-	win32/win32-stubs.c
 	win32/win32-terminfo.c
 	win32/win32-tty.c
 	win32/win32-user.c

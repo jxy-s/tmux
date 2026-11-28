@@ -150,6 +150,9 @@ struct window_pane;
 struct winsize;
 pid_t	 win32_spawn_pane(struct window_pane *, struct environ *,
 	     const char *, const struct winsize *);
+pid_t	 win32_spawn_job_pty(const char *, int, char **, struct environ *,
+	     const char *, const char *, const char *, const struct winsize *,
+	     int *, char *);
 int	 win32_path_absolute(const char *);
 void	 win32_slashes(char *);
 char	*ctime_r(const time_t *, char *);
