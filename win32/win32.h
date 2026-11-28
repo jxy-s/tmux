@@ -1,0 +1,41 @@
+/*
+ * Copyright (c) 2026 Johnny Shaw
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF MIND, USE, DATA OR PROFITS, WHETHER
+ * IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING
+ * OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef WIN32_H
+#define WIN32_H
+
+/* Internal interfaces between the win32/ units. */
+
+/* win32-error.c */
+void	 win32_set_errno_win(void);
+void	 win32_set_errno_wsa(void);
+int	 win32_errno_from_win(DWORD);
+void	 win32_ignore_parameter(const wchar_t *, const wchar_t *,
+	     const wchar_t *, unsigned int, uintptr_t);
+
+/* win32-fd.c */
+int	 win32_fd_is_socket(int);
+int	 win32_fd_socket(SOCKET);
+int	 win32_fd_crt(int);
+int	 win32_fd_nonblocking(int);
+
+/* win32-user.c */
+uid_t	 win32_sid_id(PSID);
+PSID	 win32_id_sid(uid_t);
+int	 win32_token_ids(HANDLE, uid_t *, gid_t *);
+int	 win32_protect_path(const char *, int);
+
+#endif
