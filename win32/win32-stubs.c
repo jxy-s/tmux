@@ -29,7 +29,6 @@
 #include <grp.h>
 #include <poll.h>
 #include <pwd.h>
-#include <regex.h>
 #include <term.h>
 #include <termios.h>
 #include <unistd.h>
@@ -41,26 +40,6 @@ stub_enosys(void)
 {
 	errno = ENOSYS;
 	return (-1);
-}
-
-/* Regex (TRE). */
-
-int
-regcomp(regex_t *preg, const char *pattern, int cflags)
-{
-	return (REG_BADPAT);
-}
-
-int
-regexec(const regex_t *preg, const char *string, size_t nmatch,
-    regmatch_t *pmatch, int eflags)
-{
-	return (REG_NOMATCH);
-}
-
-void
-regfree(regex_t *preg)
-{
 }
 
 /* Terminfo. */
