@@ -140,14 +140,75 @@ win32_connect(int fd, const struct sockaddr *sa, socklen_t len)
 	return (socket_connect(fd, sa, len));
 }
 
+static int
+socket_bind(int fd, const struct sockaddr *sa, socklen_t len,
+    struct sockaddr_un *copy)
+{
+	if (bind((SOCKET)fd, socket_address(sa, len, copy), len) != 0) {
+		socket_set_errno(sa);
+		return (-1);
+	}
+	return (0);
+}
+
+/* The server socket this process bound, removed again at exit. */
+static char				socket_bound[PATH_MAX];
+static BY_HANDLE_FILE_INFORMATION	socket_bound_info;
+
+/* The identity of the file at path (a socket is a reparse point). */
+static int
+socket_file_info(const char *path, BY_HANDLE_FILE_INFORMATION *info)
+{
+	HANDLE	h;
+	BOOL	ok;
+
+	h = CreateFileA(path, FILE_READ_ATTRIBUTES,
+	    FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE, NULL,
+	    OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT|
+	    FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		return (0);
+	ok = GetFileInformationByHandle(h, info);
+	CloseHandle(h);
+	return (ok);
+}
+
+/*
+ * Remove the server socket on a clean exit. Upstream leaves it for the next
+ * server to replace, relying on /tmp being emptied at boot; nothing empties
+ * LOCALAPPDATA. It is removed only if it is still the file this process
+ * created, so a server whose socket was replaced spares the new one. After
+ * a crash the next server replaces it, as upstream.
+ */
+static void
+socket_remove_bound(void)
+{
+	BY_HANDLE_FILE_INFORMATION	info;
+
+	if (*socket_bound == '\0' || !socket_file_info(socket_bound, &info))
+		return;
+	if (info.dwVolumeSerialNumber ==
+	    socket_bound_info.dwVolumeSerialNumber &&
+	    info.nFileIndexHigh == socket_bound_info.nFileIndexHigh &&
+	    info.nFileIndexLow == socket_bound_info.nFileIndexLow)
+		DeleteFileA(socket_bound);
+}
+
 int
 win32_bind(int fd, const struct sockaddr *sa, socklen_t len)
 {
 	struct sockaddr_un	copy;
+	static int		registered;
 
-	if (bind((SOCKET)fd, socket_address(sa, len, &copy), len) != 0) {
-		socket_set_errno(sa);
+	if (socket_bind(fd, sa, len, &copy) != 0)
 		return (-1);
+	if (sa->sa_family == AF_UNIX &&
+	    socket_file_info(copy.sun_path, &socket_bound_info)) {
+		strlcpy(socket_bound, copy.sun_path, sizeof socket_bound);
+		if (!registered) {
+			atexit(socket_remove_bound);
+			registered = 1;
+		}
 	}
 	return (0);
 }
@@ -181,7 +242,7 @@ static int
 socket_pair(int domain, int type, int fds[2])
 {
 	static volatile LONG	 counter;
-	struct sockaddr_un	 sa;
+	struct sockaddr_un	 sa, copy;
 	int			 listener = -1, saved;
 
 	if (domain != AF_UNIX || type != SOCK_STREAM) {
@@ -202,7 +263,8 @@ socket_pair(int domain, int type, int fds[2])
 
 	if ((listener = win32_socket(AF_UNIX, SOCK_STREAM, 0)) == -1)
 		goto fail;
-	if (win32_bind(listener, (struct sockaddr *)&sa, sizeof sa) != 0)
+	if (socket_bind(listener, (struct sockaddr *)&sa, sizeof sa,
+	    &copy) != 0)
 		goto fail;
 	if (listen((SOCKET)listener, 1) != 0) {
 		win32_set_errno_wsa();
