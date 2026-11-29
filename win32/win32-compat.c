@@ -108,6 +108,12 @@ compat_init(void)
 	    locale_unset("LANG"))
 		setenv("LANG", "C.UTF-8", 1);
 	/*
+	 * Nor does a Windows console set TERM, and without it tmux loads no
+	 * terminal description. Windows Terminal and conhost are xterm-like.
+	 */
+	if (getenv("TERM") == NULL || *getenv("TERM") == '\0')
+		setenv("TERM", "xterm-256color", 1);
+	/*
 	 * The socket directory is under LOCALAPPDATA (TMUX_SOCK), standing in
 	 * for /tmp, which needs no environment: so a client run with a
 	 * cleared environment (env -i) still finds its server.
