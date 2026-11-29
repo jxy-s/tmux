@@ -65,6 +65,7 @@ const char *win32_path(const char *, char *, size_t);
 void	 win32_path_keep_cwd(void);
 const char *win32_path_cwd(void);
 const char *win32_temp_dir(void);
+const char *win32_profile_dir(void);
 
 /* win32-pty.c */
 struct pty;

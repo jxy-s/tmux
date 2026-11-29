@@ -264,10 +264,15 @@ getpwuid(uid_t uid)
 	pw.pw_gecos = name;
 	pw.pw_dir = empty;
 	pw.pw_shell = (char *)win32_login_shell();
-	if (uid == getuid() && (profile = getenv("USERPROFILE")) != NULL) {
-		strlcpy(dir, profile, sizeof dir);
-		win32_slashes(dir);
-		pw.pw_dir = dir;
+	if (uid == getuid()) {
+		/* USERPROFILE first, as other Windows programs use it. */
+		if ((profile = getenv("USERPROFILE")) == NULL)
+			profile = win32_profile_dir();
+		if (profile != NULL) {
+			strlcpy(dir, profile, sizeof dir);
+			win32_slashes(dir);
+			pw.pw_dir = dir;
+		}
 	}
 	return (&pw);
 }
