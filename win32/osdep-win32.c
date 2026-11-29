@@ -118,6 +118,9 @@ osdep_get_cwd(int fd)
 	wchar_t				 path[MAX_PATH + 1];
 	size_t				 len;
 	char				*result = NULL;
+	static char			 msys[MAX_PATH * 3];
+	char				 image[MAX_PATH * 3];
+	DWORD				 size;
 
 	query = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"),
 	    "NtQueryInformationProcess");
@@ -152,6 +155,12 @@ osdep_get_cwd(int fd)
 		goto out;
 	win32_slashes(cwd);
 	result = cwd;
+
+	/* An MSYS program's directory in its own form, as its pwd shows. */
+	size = sizeof image;
+	if (QueryFullProcessImageNameA(h, 0, image, &size) &&
+	    win32_is_cygwin_program(image))
+		result = (char *)win32_path_msys(cwd, msys, sizeof msys);
 out:
 	CloseHandle(h);
 	return (result);
