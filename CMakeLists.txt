@@ -115,6 +115,28 @@ FetchContent_Declare(tre
 	DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 	SOURCE_SUBDIR no-cmake)
 FetchContent_MakeAvailable(tre)
+# Microsoft's ConPTY (conpty.dll and OpenConsole.exe, from Windows
+# Terminal). Placed beside tmux.exe, it is used instead of the system's
+# (win32-pty.c): the system's re-renders pane output, while this one passes
+# it through. The package is a zip; nothing in it is built.
+FetchContent_Declare(conpty
+	URL https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/1.25.261109001/microsoft.windows.console.conpty.1.25.261109001.nupkg
+	URL_HASH SHA256=3d77f535df848e44225c2a8912ac844fecb23f3057732b639f3034b587496f09
+	DOWNLOAD_NAME conpty.zip
+	DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+	SOURCE_SUBDIR no-cmake)
+FetchContent_MakeAvailable(conpty)
+if(CMAKE_C_COMPILER_TARGET MATCHES "^aarch64")
+	set(CONPTY_ARCH arm64)
+elseif(CMAKE_C_COMPILER_TARGET MATCHES "^i[3-6]86")
+	set(CONPTY_ARCH x86)
+else()
+	set(CONPTY_ARCH x64)
+endif()
+set(CONPTY_FILES
+	"${conpty_SOURCE_DIR}/runtimes/win-${CONPTY_ARCH}/native/conpty.dll"
+	"${conpty_SOURCE_DIR}/build/native/runtimes/${CONPTY_ARCH}/OpenConsole.exe")
+
 configure_file("${CMAKE_SOURCE_DIR}/win32/tre/tre-config.h"
 	"${tre_SOURCE_DIR}/local_includes/tre-config.h" COPYONLY)
 add_library(tre STATIC
@@ -201,6 +223,12 @@ target_link_options(tmux PRIVATE
 	/MANIFESTINPUT:${CMAKE_SOURCE_DIR}/win32/tmux.manifest)
 set_property(TARGET tmux APPEND PROPERTY LINK_DEPENDS
 	${CMAKE_SOURCE_DIR}/win32/tmux.manifest)
+add_custom_command(TARGET tmux POST_BUILD
+	COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CONPTY_FILES}
+	    $<TARGET_FILE_DIR:tmux>
+	VERBATIM)
+install(TARGETS tmux RUNTIME DESTINATION bin)
+install(FILES ${CONPTY_FILES} DESTINATION bin)
 
 target_link_libraries(tmux PRIVATE
 	event_core_static
