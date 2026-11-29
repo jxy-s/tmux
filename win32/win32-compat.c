@@ -563,25 +563,71 @@ strsignal(int sig)
 	return ("Unknown signal");
 }
 
+/*
+ * Opened with CreateFile rather than _open, to share delete access: a file
+ * can then be unlinked while open, as on Unix (the server removes its lock
+ * file that way, server.c).
+ */
 int
 open(const char *path, int flags, ...)
 {
-	va_list	ap;
-	int	mode = 0, crtflags, fd;
-	char	buf[PATH_MAX];
+	SECURITY_ATTRIBUTES	 sa;
+	va_list			 ap;
+	HANDLE			 h;
+	DWORD			 access, disposition, attributes;
+	int			 mode = 0, crtflags = 0, fd;
+	char			 buf[PATH_MAX];
 
 	if (flags & O_CREAT) {
 		va_start(ap, flags);
 		mode = va_arg(ap, int);
 		va_end(ap);
 	}
-	crtflags = (flags & ~(O_NONBLOCK|O_NOCTTY|O_CLOEXEC|O_NOFOLLOW)) |
-	    _O_BINARY;
-	if (flags & O_CLOEXEC)
-		crtflags |= _O_NOINHERIT;
+	switch (flags & (O_RDONLY|O_WRONLY|O_RDWR)) {
+	case O_WRONLY:
+		access = GENERIC_WRITE;
+		break;
+	case O_RDWR:
+		access = GENERIC_READ|GENERIC_WRITE;
+		break;
+	default:
+		access = GENERIC_READ;
+		crtflags |= _O_RDONLY;
+		break;
+	}
+	if ((flags & (O_CREAT|O_EXCL)) == (O_CREAT|O_EXCL))
+		disposition = CREATE_NEW;
+	else if ((flags & (O_CREAT|O_TRUNC)) == (O_CREAT|O_TRUNC))
+		disposition = CREATE_ALWAYS;
+	else if (flags & O_CREAT)
+		disposition = OPEN_ALWAYS;
+	else if (flags & O_TRUNC)
+		disposition = TRUNCATE_EXISTING;
+	else
+		disposition = OPEN_EXISTING;
+	attributes = FILE_ATTRIBUTE_NORMAL;
+	if ((flags & O_CREAT) && (~mode & S_IWUSR))
+		attributes = FILE_ATTRIBUTE_READONLY;
+	if (flags & O_APPEND)
+		crtflags |= _O_APPEND;
+
+	memset(&sa, 0, sizeof sa);
+	sa.nLength = sizeof sa;
+	sa.bInheritHandle = (~flags & O_CLOEXEC) != 0;
+
 	path = win32_path(path, buf, sizeof buf);
-	fd = _open(path, crtflags, (mode & S_IWUSR) ? _S_IREAD|_S_IWRITE :
-	    _S_IREAD);
+	h = CreateFileA(path, access,
+	    FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE, &sa,
+	    disposition, attributes, NULL);
+	if (h == INVALID_HANDLE_VALUE) {
+		win32_set_errno_win();
+		return (-1);
+	}
+	if ((fd = _open_osfhandle((intptr_t)h, crtflags)) == -1) {
+		CloseHandle(h);
+		return (-1);
+	}
+	_setmode(fd, _O_BINARY);
 	return (win32_fd_crt(fd));
 }
 
