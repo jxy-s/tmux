@@ -284,9 +284,12 @@ fdpass_import(struct fdpass_conn *fc)
 		log_debug("%s: WSASocket failed: %d", __func__,
 		    WSAGetLastError());
 		newfd = -1;
-	} else if ((newfd = win32_fd_socket(s)) != -1 &&
-	    rec->kind == WIN32_FDPASS_TTY)
-		win32_tty_import(newfd, rec);
+	} else if ((newfd = win32_fd_socket(s)) != -1) {
+		if (rec->kind == WIN32_FDPASS_TTY)
+			win32_tty_import(newfd, rec);
+		else if (rec->kind == WIN32_FDPASS_LAZY)
+			win32_bridge_lazy(newfd);
+	}
 	fc->fds = xreallocarray(fc->fds, fc->nfds + 1, sizeof *fc->fds);
 	fc->fds[fc->nfds++] = newfd;
 }

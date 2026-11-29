@@ -285,6 +285,8 @@ close(int fd)
 			win32_pty_close(fd);
 		win32_fdpass_close(fd);
 		win32_tty_close(fd);
+		/* The number may be reused by any socket. */
+		win32_bridge_unlazy(fd);
 		AcquireSRWLockExclusive(&fd_lock);
 		fd_remove((SOCKET)fd);
 		ReleaseSRWLockExclusive(&fd_lock);
