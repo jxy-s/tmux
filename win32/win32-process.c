@@ -332,8 +332,8 @@ process_rva(u_char *base, DWORD size, IMAGE_SECTION_HEADER *sec,
  * its command line by Cygwin's rules, not the CRT's: inside double quotes
  * "\\" is one backslash wherever it is. Found from the PE import table.
  */
-static int
-process_is_cygwin(const char *file)
+int
+win32_is_cygwin_program(const char *file)
 {
 	static char		 last[PATH_MAX];
 	static int		 last_result;
@@ -488,7 +488,7 @@ process_command_line(const char *file, char *const *argv)
 	size_t	 len = 0;
 	int	 i, cygwin;
 
-	cygwin = process_is_cygwin(file);
+	cygwin = win32_is_cygwin_program(file);
 	process_quote(&line, &len, argv[0], cygwin);
 	if (process_is_cmd(file) && argv[1] != NULL &&
 	    strcmp(argv[1], "-c") == 0 && argv[2] != NULL) {
@@ -872,7 +872,8 @@ win32_spawn(const struct win32_spawn *sp)
 	if (sp->cwd != NULL)
 		wcwd = process_wide(win32_path(sp->cwd, cwdbuf, sizeof cwdbuf));
 	if (sp->env != NULL)
-		wenv = process_env_block(sp->env, process_is_cygwin(file));
+		wenv = process_env_block(sp->env,
+		    win32_is_cygwin_program(file));
 
 	flags |= CREATE_UNICODE_ENVIRONMENT|EXTENDED_STARTUPINFO_PRESENT;
 	/*
