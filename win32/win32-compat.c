@@ -52,6 +52,21 @@ locale_unset(const char *name)
 	return (value == NULL || *value == '\0');
 }
 
+/*
+ * The stand-in for a program that could not be started exits at once. Its
+ * command line is built by win32-process.c, each argument quoted.
+ */
+static void
+compat_exec_failed(void)
+{
+	const wchar_t	*line = GetCommandLineW();
+	const wchar_t	*tail = L" \"" WIN32_EXEC_FAILED L"\"";
+	size_t		 n = wcslen(line), t = wcslen(tail);
+
+	if (n > t && wcscmp(line + n - t, tail) == 0)
+		ExitProcess(1);
+}
+
 /* Set LOCALAPPDATA from the user's profile directory. */
 static void
 compat_local_app_data(void)
@@ -72,6 +87,7 @@ compat_init(void)
 
 	environ = _environ;
 	_set_invalid_parameter_handler(win32_ignore_parameter);
+	compat_exec_failed();
 	/*
 	 * Opt out of power throttling (EcoQoS): Windows slows background
 	 * processes such as the detached server, which made it sluggish
