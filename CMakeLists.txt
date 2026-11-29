@@ -253,6 +253,21 @@ target_compile_options(terminfo-check PRIVATE
 	/FI${CMAKE_SOURCE_DIR}/win32/win32-platform.h)
 target_link_libraries(terminfo-check PRIVATE ws2_32)
 
+add_executable(uid-check EXCLUDE_FROM_ALL
+	win32/test/uid-check.c
+	win32/win32-user.c
+	xmalloc.c
+	compat/asprintf.c
+	compat/reallocarray.c
+	compat/recallocarray.c
+	compat/strlcpy.c
+	compat/strndup.c)
+target_include_directories(uid-check PRIVATE
+	$<TARGET_PROPERTY:tmux,INCLUDE_DIRECTORIES>)
+target_compile_options(uid-check PRIVATE
+	/FI${CMAKE_SOURCE_DIR}/win32/win32-platform.h)
+target_link_libraries(uid-check PRIVATE advapi32 userenv)
+
 # For regress/win32-run.sh: runs each script in a job object.
 add_executable(run-job win32/test/run-job.c)
 
