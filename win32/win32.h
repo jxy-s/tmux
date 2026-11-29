@@ -28,6 +28,7 @@ void	 win32_daemon_listened(void);
 /* win32-fdpass.c: a descriptor in flight (in-band, see there). */
 #define WIN32_FDPASS_SOCKET	0
 #define WIN32_FDPASS_TTY	1
+#define WIN32_FDPASS_LAZY	2	/* a lazy bridge: arm before reading */
 struct win32_fdpass {
 	uint32_t		kind;
 	uint32_t		event_pid;	/* owner of event */
@@ -54,7 +55,9 @@ int	 win32_fd_nonblocking(int);
 
 /* win32-event.c */
 void	 win32_bridge_close(int);
-int	 win32_bridge_fd(int);
+int	 win32_bridge_fd(int, int *);
+void	 win32_bridge_lazy(int);
+int	 win32_bridge_unlazy(int);
 
 /* win32-path.c */
 const char *win32_git_root(void);
