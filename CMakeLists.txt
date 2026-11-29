@@ -253,4 +253,7 @@ target_compile_options(terminfo-check PRIVATE
 	/FI${CMAKE_SOURCE_DIR}/win32/win32-platform.h)
 target_link_libraries(terminfo-check PRIVATE ws2_32)
 
+# For regress/win32-run.sh: runs each script in a job object.
+add_executable(run-job win32/test/run-job.c)
+
 file(WRITE "${CMAKE_BINARY_DIR}/.gitignore" "*\n")
