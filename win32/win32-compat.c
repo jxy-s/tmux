@@ -84,6 +84,7 @@ static void
 compat_init(void)
 {
 	PROCESS_POWER_THROTTLING_STATE	throttle;
+	char				*path;
 
 	environ = _environ;
 	_set_invalid_parameter_handler(win32_ignore_parameter);
@@ -113,6 +114,15 @@ compat_init(void)
 	 */
 	if (getenv("LOCALAPPDATA") == NULL)
 		compat_local_app_data();
+	/*
+	 * Windows spells it Path, but tmux finds PATH by exact name (spawn.c
+	 * would give the pane _PATH_DEFPATH). Setting it renames the entry.
+	 */
+	if ((path = getenv("PATH")) != NULL) {
+		path = xstrdup(path);
+		setenv("PATH", path, 1);
+		free(path);
+	}
 	/* Unix has no text mode: no CRLF translation on the standard fds. */
 	_setmode(STDIN_FILENO, _O_BINARY);
 	_setmode(STDOUT_FILENO, _O_BINARY);
