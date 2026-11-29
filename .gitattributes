@@ -1,0 +1,3 @@
+# LF on every checkout: core.autocrlf on Windows would give the regress
+# scripts and configs CRLF, which breaks them.
+* text=auto eol=lf
