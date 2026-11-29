@@ -30,7 +30,6 @@
 #include <crtdbg.h>
 #endif
 #include <unistd.h>
-#include <userenv.h>
 
 #include "tmux.h"
 #include "win32.h"
@@ -57,23 +56,12 @@ locale_unset(const char *name)
 static void
 compat_local_app_data(void)
 {
-	wchar_t	path[MAX_PATH];
-	char	dir[PATH_MAX];
-	DWORD	size = MAX_PATH;
-	HANDLE	token;
-	int	ok = 0;
+	const char	*profile;
+	char		 dir[PATH_MAX];
 
-	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+	if ((profile = win32_profile_dir()) == NULL)
 		return;
-	if (GetUserProfileDirectoryW(token, path, &size) &&
-	    WideCharToMultiByte(CP_UTF8, 0, path, -1, dir, sizeof dir - 32,
-	    NULL, NULL) != 0)
-		ok = 1;
-	CloseHandle(token);
-	if (!ok)
-		return;
-	strlcat(dir, "/AppData/Local", sizeof dir);
-	win32_slashes(dir);
+	snprintf(dir, sizeof dir, "%s/AppData/Local", profile);
 	setenv("LOCALAPPDATA", dir, 1);
 }
 
