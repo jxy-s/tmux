@@ -55,8 +55,21 @@ locale_unset(const char *name)
 static void
 compat_init(void)
 {
+	PROCESS_POWER_THROTTLING_STATE	throttle;
+
 	environ = _environ;
 	_set_invalid_parameter_handler(win32_ignore_parameter);
+	/*
+	 * Opt out of power throttling (EcoQoS): Windows slows background
+	 * processes such as the detached server, which made it sluggish
+	 * (ref-nelson 573a8009).
+	 */
+	memset(&throttle, 0, sizeof throttle);
+	throttle.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+	throttle.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+	throttle.StateMask = 0;
+	SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling,
+	    &throttle, sizeof throttle);
 	/*
 	 * Windows has no locale variables, but its consoles are UTF-8 (the
 	 * client proxy sets the code page), so say so where tmux looks.
