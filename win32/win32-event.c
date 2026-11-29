@@ -38,6 +38,7 @@
 
 #define BRIDGE_READ	0x1
 #define BRIDGE_WRITE	0x2
+#define BRIDGE_LAZY	0x4	/* read only once the far end asks */
 #define BRIDGE_DRAIN_MS	5000
 
 struct bridge {
@@ -61,6 +62,10 @@ bridge_reader(void *arg)
 	char		 buf[16384];
 	int		 n, off, sent;
 
+	/* A lazy bridge waits for the byte the reading side sends. */
+	if ((b->flags & BRIDGE_LAZY) &&
+	    recv((SOCKET)b->thread_end, buf, 1, 0) != 1)
+		return (0);
 	for (;;) {
 		n = _read(b->fd, buf, sizeof buf);
 		if (n <= 0)
@@ -155,18 +160,80 @@ bridge_get(int fd, int flags)
 }
 
 /*
- * A socket bridged both ways to a duplicate of a CRT fd, for passing the
- * fd to another process (win32-fdpass.c). The duplicate is never closed
- * by tmux, so the bridge lasts until exit.
+ * A socket bridged to a duplicate of a CRT fd, for passing the fd to
+ * another process (win32-fdpass.c). The duplicate is never closed by tmux,
+ * so the bridge lasts until exit. Passed stdin is read only once the other
+ * process starts reading (win32_bridge_arm): on Unix both share the
+ * descriptor and the server reads a client's stdin only in control mode,
+ * so the client keeps it for source-file - and the like. Anything else is
+ * only written to.
  */
 int
-win32_bridge_fd(int fd)
+win32_bridge_fd(int fd, int *lazy)
 {
-	int	dup;
+	static BOOL	(WINAPI *compare)(HANDLE, HANDLE);
+	HANDLE		 h, in;
+	int		 dup, flags = BRIDGE_WRITE;
 
+	/* CompareObjectHandles (Windows 10) has no import library here. */
+	if (compare == NULL)
+		compare = (void *)GetProcAddress(GetModuleHandleW(
+		    L"kernelbase.dll"), "CompareObjectHandles");
+	h = (HANDLE)_get_osfhandle(fd);
+	in = GetStdHandle(STD_INPUT_HANDLE);
+	*lazy = (compare != NULL && h != INVALID_HANDLE_VALUE &&
+	    in != NULL && in != INVALID_HANDLE_VALUE && compare(h, in));
+	if (*lazy)
+		flags = BRIDGE_READ|BRIDGE_LAZY;
 	if ((dup = _dup(fd)) == -1)
 		return (-1);
-	return (bridge_get(dup, BRIDGE_READ|BRIDGE_WRITE));
+	return (bridge_get(dup, flags));
+}
+
+/*
+ * Sockets whose far end is a lazy bridge, not yet asked to read. Its own
+ * lock: close() updates it, and bridge_get closes sockets holding
+ * bridge_lock.
+ */
+static int	*bridge_lazy;
+static u_int	 bridge_nlazy;
+static SRWLOCK	 bridge_lazy_lock = SRWLOCK_INIT;
+
+void
+win32_bridge_lazy(int fd)
+{
+	AcquireSRWLockExclusive(&bridge_lazy_lock);
+	bridge_lazy = xreallocarray(bridge_lazy, bridge_nlazy + 1,
+	    sizeof *bridge_lazy);
+	bridge_lazy[bridge_nlazy++] = fd;
+	ReleaseSRWLockExclusive(&bridge_lazy_lock);
+}
+
+/* Forget fd as a lazy bridge's end; returns 1 if it was one. */
+int
+win32_bridge_unlazy(int fd)
+{
+	u_int	i;
+	int	found = 0;
+
+	AcquireSRWLockExclusive(&bridge_lazy_lock);
+	for (i = 0; i < bridge_nlazy; i++) {
+		if (bridge_lazy[i] == fd) {
+			bridge_lazy[i] = bridge_lazy[--bridge_nlazy];
+			found = 1;
+			break;
+		}
+	}
+	ReleaseSRWLockExclusive(&bridge_lazy_lock);
+	return (found);
+}
+
+/* Something is about to read fd: if it is a lazy bridge's, start it. */
+static void
+bridge_arm(int fd)
+{
+	if (win32_bridge_unlazy(fd))
+		send((SOCKET)fd, "", 1, 0);
 }
 
 /*
@@ -212,6 +279,8 @@ win32_event_set(struct event *ev, int fd, short events,
 		win32_signal_event_set(ev, fd, events, cb, arg);
 		return;
 	}
+	if ((events & EV_READ) && win32_fd_is_socket(fd))
+		bridge_arm(fd);
 	if (fd >= 0 && !win32_fd_is_socket(fd)) {
 		if (events & EV_READ)
 			flags |= BRIDGE_READ;
@@ -229,6 +298,8 @@ win32_bufferevent_new(int fd, bufferevent_data_cb readcb,
 {
 	int	flags = 0;
 
+	if (readcb != NULL && win32_fd_is_socket(fd))
+		bridge_arm(fd);
 	if (fd >= 0 && !win32_fd_is_socket(fd)) {
 		if (readcb != NULL)
 			flags |= BRIDGE_READ;
