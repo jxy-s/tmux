@@ -63,6 +63,7 @@ int	 win32_bridge_unlazy(int);
 const char *win32_git_root(void);
 const char *win32_path(const char *, char *, size_t);
 const char *win32_path_msys(const char *, char *, size_t);
+int	 win32_is_cygwin_program(const char *);
 void	 win32_path_keep_cwd(void);
 const char *win32_path_cwd(void);
 const char *win32_temp_dir(void);
