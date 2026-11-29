@@ -459,14 +459,14 @@ win32_tty_export(int fd, struct win32_fdpass *rec)
 {
 	struct tty_proxy	*tp;
 	HANDLE			 h;
-	int			 pair[2];
+	int			 pair[2], lazy;
 	char			*name;
 
 	h = tty_handle(fd);
 	if (!tty_is_console(h)) {
-		rec->kind = WIN32_FDPASS_SOCKET;
-		if ((fd = win32_bridge_fd(fd)) == -1)
+		if ((fd = win32_bridge_fd(fd, &lazy)) == -1)
 			return (INVALID_SOCKET);
+		rec->kind = lazy ? WIN32_FDPASS_LAZY : WIN32_FDPASS_SOCKET;
 		return ((SOCKET)fd);
 	}
 	if (win32_socketpair(pair) != 0)
