@@ -82,12 +82,11 @@ win32_git_root(void)
 }
 
 /*
- * The user's temporary directory (MSYS /tmp), without a trailing slash:
- * the profile's AppData/Local/Temp, found without the environment, as
- * callers (regress scripts) may point TMP or TEMP at a file.
+ * The user's profile directory (the passwd home), with forward slashes,
+ * found without the environment; NULL if it cannot be found.
  */
 const char *
-win32_temp_dir(void)
+win32_profile_dir(void)
 {
 	static char	 dir[MAX_PATH];
 	wchar_t		 path[MAX_PATH];
@@ -96,15 +95,34 @@ win32_temp_dir(void)
 
 	if (*dir != '\0')
 		return (dir);
-	if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-		if (GetUserProfileDirectoryW(token, path, &size) &&
-		    WideCharToMultiByte(CP_UTF8, 0, path, -1, dir,
-		    sizeof dir - 32, NULL, NULL) != 0)
-			strlcat(dir, "/AppData/Local/Temp", sizeof dir);
-		else
-			*dir = '\0';
-		CloseHandle(token);
-	}
+	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+		return (NULL);
+	if (!GetUserProfileDirectoryW(token, path, &size) ||
+	    WideCharToMultiByte(CP_UTF8, 0, path, -1, dir, sizeof dir, NULL,
+	    NULL) == 0)
+		*dir = '\0';
+	CloseHandle(token);
+	if (*dir == '\0')
+		return (NULL);
+	win32_slashes(dir);
+	return (dir);
+}
+
+/*
+ * The user's temporary directory (MSYS /tmp), without a trailing slash:
+ * the profile's AppData/Local/Temp, found without the environment, as
+ * callers (regress scripts) may point TMP or TEMP at a file.
+ */
+const char *
+win32_temp_dir(void)
+{
+	static char	 dir[MAX_PATH];
+	const char	*profile;
+
+	if (*dir != '\0')
+		return (dir);
+	if ((profile = win32_profile_dir()) != NULL)
+		snprintf(dir, sizeof dir, "%s/AppData/Local/Temp", profile);
 	if (*dir == '\0') {
 		GetWindowsDirectoryA(dir, sizeof dir - 8);
 		strlcat(dir, "/Temp", sizeof dir);
