@@ -308,9 +308,109 @@ process_wide(const char *s)
 	return (w);
 }
 
-/* Append one argument quoted for CommandLineToArgvW and the CRTs. */
+/* A pointer into a mapped image for an RVA, or NULL if outside it. */
+static void *
+process_rva(u_char *base, DWORD size, IMAGE_SECTION_HEADER *sec,
+    DWORD nsec, DWORD rva)
+{
+	DWORD	i, off;
+
+	for (i = 0; i < nsec; i++) {
+		if (rva < sec[i].VirtualAddress ||
+		    rva >= sec[i].VirtualAddress + sec[i].SizeOfRawData)
+			continue;
+		off = rva - sec[i].VirtualAddress + sec[i].PointerToRawData;
+		if (off >= size)
+			return (NULL);
+		return (base + off);
+	}
+	return (NULL);
+}
+
+/*
+ * Does the program link the MSYS or Cygwin runtime? Such a program splits
+ * its command line by Cygwin's rules, not the CRT's: inside double quotes
+ * "\\" is one backslash wherever it is. Found from the PE import table.
+ */
+static int
+process_is_cygwin(const char *file)
+{
+	static char		 last[PATH_MAX];
+	static int		 last_result;
+	HANDLE			 h, map = NULL;
+	u_char			*base = NULL, *nt;
+	IMAGE_SECTION_HEADER	*sec;
+	IMAGE_DATA_DIRECTORY	*dir;
+	IMAGE_IMPORT_DESCRIPTOR	*imp;
+	DWORD			 nsec, size, off;
+	WORD			 magic;
+	int			 result = 0;
+
+	if (strcmp(file, last) == 0)
+		return (last_result);
+	h = CreateFileA(file, GENERIC_READ, FILE_SHARE_READ|FILE_SHARE_DELETE,
+	    NULL, OPEN_EXISTING, 0, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		return (0);
+	size = GetFileSize(h, NULL);
+	map = CreateFileMappingW(h, NULL, PAGE_READONLY, 0, 0, NULL);
+	if (map != NULL)
+		base = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0);
+	if (base == NULL || size < sizeof(IMAGE_DOS_HEADER))
+		goto out;
+	off = ((IMAGE_DOS_HEADER *)base)->e_lfanew;
+	if (off > size - sizeof(IMAGE_NT_HEADERS64) ||
+	    *(DWORD *)(base + off) != IMAGE_NT_SIGNATURE)
+		goto out;
+	nt = base + off;
+	magic = ((IMAGE_NT_HEADERS32 *)nt)->OptionalHeader.Magic;
+	if (magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+		dir = &((IMAGE_NT_HEADERS64 *)nt)->OptionalHeader.DataDirectory[
+		    IMAGE_DIRECTORY_ENTRY_IMPORT];
+	else
+		dir = &((IMAGE_NT_HEADERS32 *)nt)->OptionalHeader.DataDirectory[
+		    IMAGE_DIRECTORY_ENTRY_IMPORT];
+	nsec = ((IMAGE_NT_HEADERS32 *)nt)->FileHeader.NumberOfSections;
+	sec = (IMAGE_SECTION_HEADER *)(nt + sizeof(DWORD) +
+	    sizeof(IMAGE_FILE_HEADER) +
+	    ((IMAGE_NT_HEADERS32 *)nt)->FileHeader.SizeOfOptionalHeader);
+	if ((u_char *)(sec + nsec) > base + size)
+		goto out;
+
+#define RVA(r) process_rva(base, size, sec, nsec, (r))
+	if ((imp = RVA(dir->VirtualAddress)) == NULL)
+		goto out;
+	for (; (u_char *)(imp + 1) <= base + size && imp->Name != 0; imp++) {
+		const char	*name;
+
+		if ((name = RVA(imp->Name)) == NULL)
+			break;
+		if (strcasecmp(name, "msys-2.0.dll") == 0 ||
+		    strcasecmp(name, "cygwin1.dll") == 0) {
+			result = 1;
+			break;
+		}
+	}
+#undef RVA
+
+out:
+	if (base != NULL)
+		UnmapViewOfFile(base);
+	if (map != NULL)
+		CloseHandle(map);
+	CloseHandle(h);
+	strlcpy(last, file, sizeof last);
+	last_result = result;
+	return (result);
+}
+
+/*
+ * Append one argument in double quotes: for a Cygwin program every
+ * backslash and quote is escaped; otherwise as CommandLineToArgvW and the
+ * CRTs read it.
+ */
 static void
-process_quote(char **line, size_t *len, const char *arg)
+process_quote(char **line, size_t *len, const char *arg, int cygwin)
 {
 	size_t		 need, slashes;
 	const char	*cp;
@@ -322,6 +422,17 @@ process_quote(char **line, size_t *len, const char *arg)
 	if (*len != 0)
 		*out++ = ' ';
 	*out++ = '"';
+	if (cygwin) {
+		for (cp = arg; *cp != '\0'; cp++) {
+			if (*cp == '\\' || *cp == '"')
+				*out++ = '\\';
+			*out++ = *cp;
+		}
+		*out++ = '"';
+		*out = '\0';
+		*len = out - *line;
+		return;
+	}
 	for (cp = arg; ; cp++) {
 		slashes = 0;
 		while (*cp == '\\') {
@@ -375,9 +486,10 @@ process_command_line(const char *file, char *const *argv)
 {
 	char	*line = NULL, *cmdline;
 	size_t	 len = 0;
-	int	 i;
+	int	 i, cygwin;
 
-	process_quote(&line, &len, argv[0]);
+	cygwin = process_is_cygwin(file);
+	process_quote(&line, &len, argv[0], cygwin);
 	if (process_is_cmd(file) && argv[1] != NULL &&
 	    strcmp(argv[1], "-c") == 0 && argv[2] != NULL) {
 		xasprintf(&cmdline, "%s /d /s /c \"%s\"", line, argv[2]);
@@ -385,7 +497,7 @@ process_command_line(const char *file, char *const *argv)
 		return (cmdline);
 	}
 	for (i = 1; argv[i] != NULL; i++)
-		process_quote(&line, &len, argv[i]);
+		process_quote(&line, &len, argv[i], cygwin);
 	return (line);
 }
 
