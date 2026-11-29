@@ -30,6 +30,7 @@
 #include <crtdbg.h>
 #endif
 #include <unistd.h>
+#include <userenv.h>
 
 #include "tmux.h"
 #include "win32.h"
@@ -50,6 +51,30 @@ locale_unset(const char *name)
 	const char	*value = getenv(name);
 
 	return (value == NULL || *value == '\0');
+}
+
+/* Set LOCALAPPDATA from the user's profile directory. */
+static void
+compat_local_app_data(void)
+{
+	wchar_t	path[MAX_PATH];
+	char	dir[PATH_MAX];
+	DWORD	size = MAX_PATH;
+	HANDLE	token;
+	int	ok = 0;
+
+	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+		return;
+	if (GetUserProfileDirectoryW(token, path, &size) &&
+	    WideCharToMultiByte(CP_UTF8, 0, path, -1, dir, sizeof dir - 32,
+	    NULL, NULL) != 0)
+		ok = 1;
+	CloseHandle(token);
+	if (!ok)
+		return;
+	strlcat(dir, "/AppData/Local", sizeof dir);
+	win32_slashes(dir);
+	setenv("LOCALAPPDATA", dir, 1);
 }
 
 static void
@@ -77,6 +102,13 @@ compat_init(void)
 	if (locale_unset("LC_ALL") && locale_unset("LC_CTYPE") &&
 	    locale_unset("LANG"))
 		setenv("LANG", "C.UTF-8", 1);
+	/*
+	 * The socket directory is under LOCALAPPDATA (TMUX_SOCK), standing in
+	 * for /tmp, which needs no environment: so a client run with a
+	 * cleared environment (env -i) still finds its server.
+	 */
+	if (getenv("LOCALAPPDATA") == NULL)
+		compat_local_app_data();
 	/* Unix has no text mode: no CRLF translation on the standard fds. */
 	_setmode(STDIN_FILENO, _O_BINARY);
 	_setmode(STDOUT_FILENO, _O_BINARY);
