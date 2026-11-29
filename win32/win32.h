@@ -26,6 +26,9 @@ void	 win32_daemon_pair(int[2]);
 void	 win32_daemon_listened(void);
 
 /* win32-fdpass.c: a descriptor in flight (in-band, see there). */
+/* argv[1] of the stand-in for a program that cannot be started. */
+#define WIN32_EXEC_FAILED	"--win32-exec-failed"
+
 #define WIN32_FDPASS_SOCKET	0
 #define WIN32_FDPASS_TTY	1
 #define WIN32_FDPASS_LAZY	2	/* a lazy bridge: arm before reading */
