@@ -268,7 +268,9 @@ target_compile_options(uid-check PRIVATE
 	/FI${CMAKE_SOURCE_DIR}/win32/win32-platform.h)
 target_link_libraries(uid-check PRIVATE advapi32 userenv)
 
-# For regress/win32-run.sh: runs each script in a job object.
+# For regress/win32-run.sh: runs each script in a job object, and runs an
+# MSYS2 python3 from a native parent.
 add_executable(run-job win32/test/run-job.c)
+add_executable(exec-native win32/test/exec-native.c)
 
 file(WRITE "${CMAKE_BINARY_DIR}/.gitignore" "*\n")
