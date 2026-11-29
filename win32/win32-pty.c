@@ -109,18 +109,51 @@ pty_size(const struct winsize *ws)
 	return (size);
 }
 
+/*
+ * Remove the title ConPTY announces when it starts (the host name, set by
+ * win32_spawn_pane), which is already the pane's default title: passed on,
+ * it would replace a title given with -T and fire pane-title-changed. It
+ * is looked for only once, in the first bytes of output.
+ */
+static DWORD
+pty_strip_title(char *buf, DWORD n, const char *title)
+{
+	char	*cp, *end;
+	size_t	 len;
+
+	len = strlen(title);
+	for (cp = buf; cp + 5 + len <= buf + n; cp++) {
+		if (memcmp(cp, "\033]0;", 4) != 0)
+			continue;
+		end = cp + 4;
+		if (memcmp(end, title, len) != 0 || end[len] != '\007')
+			continue;
+		end += len + 1;
+		memmove(cp, end, buf + n - end);
+		return (n - (DWORD)(end - cp));
+	}
+	return (n);
+}
+
 static DWORD WINAPI
 pty_reader(void *arg)
 {
 	struct pty	*pty = arg;
-	char		 buf[16384];
-	DWORD		 n;
+	char		 buf[16384], title[256];
+	DWORD		 n, seen = 0;
 	int		 off, sent;
 
+	if (gethostname(title, sizeof title) != 0)
+		seen = 256;
 	while (ReadFile(pty->output, buf, sizeof buf, &n, NULL) && n != 0) {
 		/* Once tmux has let go, keep draining so ConPTY can close. */
 		if (pty->detached)
 			continue;
+		if (seen < 256) {
+			off = n;
+			n = pty_strip_title(buf, n, title);
+			seen = (n != (DWORD)off) ? 256 : seen + n;
+		}
 		for (off = 0; off < (int)n; off += sent) {
 			sent = send((SOCKET)pty->thread_end, buf + off,
 			    n - off, 0);
