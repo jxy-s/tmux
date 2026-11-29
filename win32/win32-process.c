@@ -572,12 +572,18 @@ process_env_cmp(const void *a, const void *b)
  * (Path and PATH) are one variable on Windows; the first in tmux's
  * (case-sensitive) order wins.
  */
+/*
+ * The environment block. For an MSYS program PWD is given in MSYS form:
+ * bash uses PWD as is when it names the current directory, and would show
+ * the native path.
+ */
 static wchar_t *
-process_env_block(struct environ *env)
+process_env_block(struct environ *env, int cygwin)
 {
 	struct environ_entry	 *envent;
 	wchar_t			**vars = NULL, *block, *bp;
-	char			 *s;
+	char			 *s, buf[PATH_MAX];
+	const char		 *value;
 	u_int			  n = 0, i, j;
 	size_t			  len = 1, namelen;
 
@@ -586,7 +592,10 @@ process_env_block(struct environ *env)
 		if (envent->value == NULL || *envent->name == '\0' ||
 		    (envent->flags & ENVIRON_HIDDEN))
 			continue;
-		xasprintf(&s, "%s=%s", envent->name, envent->value);
+		value = envent->value;
+		if (cygwin && strcmp(envent->name, "PWD") == 0)
+			value = win32_path_msys(value, buf, sizeof buf);
+		xasprintf(&s, "%s=%s", envent->name, value);
 		vars = xreallocarray(vars, n + 1, sizeof *vars);
 		vars[n++] = process_wide(s);
 		free(s);
@@ -863,7 +872,7 @@ win32_spawn(const struct win32_spawn *sp)
 	if (sp->cwd != NULL)
 		wcwd = process_wide(win32_path(sp->cwd, cwdbuf, sizeof cwdbuf));
 	if (sp->env != NULL)
-		wenv = process_env_block(sp->env);
+		wenv = process_env_block(sp->env, process_is_cygwin(file));
 
 	flags |= CREATE_UNICODE_ENVIRONMENT|EXTENDED_STARTUPINFO_PRESENT;
 	/*
