@@ -7,7 +7,7 @@
 # or a leading '/') when it starts a native program, which mangles format
 # strings like '#{s/#:/_/:@v}'; the two variables below turn that off (tmux
 # itself reads MSYS-style paths such as /tmp). Each script runs in a job
-# object (run-job.exe) with a time limit ($WIN32_RUN_TIMEOUT, default 300
+# object (run-job.exe) with a time limit ($WIN32_RUN_TIMEOUT, default 600
 # seconds); when it exits or the time runs out, everything it left running
 # ends with the job (a failed script leaves its servers, panes and consoles
 # behind). Scripts run $WIN32_RUN_JOBS at a time (default 6): starting a
@@ -34,7 +34,7 @@ if [ "$1" = --one ]; then
 		export SHELL
 	fi
 	t0=${EPOCHREALTIME/./}
-	"$WIN32_RUN_JOB" "${WIN32_RUN_TIMEOUT:-300}" "$WIN32_RUN_SHELL" \
+	"$WIN32_RUN_JOB" "${WIN32_RUN_TIMEOUT:-600}" "$WIN32_RUN_SHELL" \
 	    "$script" >"/tmp/win32-run-$script.log" 2>&1
 	rc=$?
 	t=$(( (${EPOCHREALTIME/./} - t0) / 100000 ))
@@ -48,7 +48,8 @@ if [ "$1" = --one ]; then
 fi
 
 [ -n "$1" ] || { echo "usage: $0 tmux.exe [script.sh ...]" >&2; exit 2; }
-WIN32_RUN_EXE=$1
+# MSYS form: an MSYS2 python3 does not take C:/... as absolute.
+WIN32_RUN_EXE=$(cygpath -u "$1")
 shift
 dir=$(dirname "$WIN32_RUN_EXE")
 WIN32_RUN_JOB=$dir/run-job.exe
@@ -86,12 +87,70 @@ export WIN32_RUN_EXE WIN32_RUN_JOB WIN32_RUN_SHELL WIN32_RUN_WRAPPER
 export MSYS_NO_PATHCONV=1
 export MSYS2_ARG_CONV_EXCL='*'
 
-# Some scripts run python3, which Git for Windows lacks; the Python
-# launcher stands in. An exported function survives the scripts' own PATH.
-python3()
+# A UTF-8 locale, as a Unix login has: some scripts count characters with
+# wc -m and MSYS's C locale counts bytes.
+: "${LANG:=C.UTF-8}"
+export LANG
+# And a SHELL, which panes run commands with: unset, tmux falls back to
+# PowerShell. A non-login bash (CI's) does not export it.
+: "${SHELL:=/usr/bin/sh}"
+export SHELL
+# But MSYS's grep fails to match a character beyond U+FFFF in a UTF-8
+# locale (Cygwin's wchar_t is 16 bits); the scripts match literal text,
+# which the C locale matches byte for byte.
+grep()
 {
-	/c/Windows/py.exe -3 "$@"
+	LC_ALL=C command grep "$@"
 }
+export -f grep
+
+# Git's mounts are noacl, so chmod does not change who may write a
+# directory. For an octal mode on a directory, mirror the owner's write bit
+# in its ACL: without it, deny creating files and subdirectories.
+chmod()
+{
+	command chmod "$@" || return
+	case "$1" in
+	[0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) ;;
+	*) return 0 ;;
+	esac
+	owner=$(( ($1 / 100) % 10 ))
+	shift
+	for path in "$@"; do
+		[ -d "$path" ] || continue
+		w=$(cygpath -w "$path")
+		if [ $((owner & 2)) -eq 0 ]; then
+			/c/Windows/System32/icacls.exe "$w" /deny "$USERNAME:(WD,AD)" >/dev/null
+		else
+			/c/Windows/System32/icacls.exe "$w" /remove:d "$USERNAME" >/dev/null
+		fi
+	done
+	return 0
+}
+export -f chmod
+
+# Some scripts run python3, which Git for Windows lacks. Many need a POSIX
+# one (fcntl, pty, /tmp paths): $WIN32_RUN_PYTHON may name an MSYS2
+# python3.exe, run through exec-native (started directly by Git's runtime
+# it would inherit Git's mount table). Otherwise the Windows Python
+# launcher stands in. An exported function survives the scripts' own PATH.
+if [ -n "$WIN32_RUN_PYTHON" ]; then
+	# Its own bin first: a program it forks from Git's tree belongs to the
+	# other installation, and the fork/exec handshake never completes.
+	WIN32_RUN_NATIVE=$dir/exec-native.exe
+	WIN32_RUN_PYBIN=$(dirname "$(cygpath -u "$WIN32_RUN_PYTHON")")
+	export WIN32_RUN_NATIVE WIN32_RUN_PYTHON WIN32_RUN_PYBIN
+	python3()
+	{
+		PATH="$WIN32_RUN_PYBIN:$PATH" "$WIN32_RUN_NATIVE" \
+		    "$WIN32_RUN_PYTHON" "$@"
+	}
+else
+	python3()
+	{
+		/c/Windows/py.exe -3 "$@"
+	}
+fi
 export -f python3
 
 self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
