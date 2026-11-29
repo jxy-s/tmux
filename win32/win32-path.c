@@ -190,6 +190,55 @@ win32_path(const char *path, char *buf, size_t size)
 	}
 	if ((root = win32_git_root()) == NULL)
 		return (path);
+	/* MSYS mounts usr/bin on /bin. */
+	if (strncmp(path, "/bin", 4) == 0 && path_end(path[4])) {
+		snprintf(buf, size, "%s/usr/bin%s", root, path + 4);
+		return (buf);
+	}
 	snprintf(buf, size, "%s%s", root, path);
 	return (buf);
+}
+
+/* Does path start with directory dir (either case)? */
+static const char *
+path_under(const char *path, const char *dir)
+{
+	size_t	len = strlen(dir);
+
+	if (len == 0 || strncasecmp(path, dir, len) != 0 || !path_end(path[len]))
+		return (NULL);
+	return (path + len);
+}
+
+/*
+ * The MSYS form of a native path, as the MSYS programs in panes see it:
+ * the temporary directory is /tmp, the Git installation is /, a drive is
+ * /c. The inverse of win32_path. Returns the input unchanged or the result
+ * in buf.
+ */
+const char *
+win32_path_msys(const char *path, char *buf, size_t size)
+{
+	char		 copy[PATH_MAX];
+	const char	*rest, *root;
+
+	if (strlcpy(copy, path, sizeof copy) >= sizeof copy)
+		return (path);
+	win32_slashes(copy);
+	if ((rest = path_under(copy, win32_temp_dir())) != NULL) {
+		snprintf(buf, size, "/tmp%s", rest);
+		return (buf);
+	}
+	if ((root = win32_git_root()) != NULL &&
+	    (rest = path_under(copy, root)) != NULL) {
+		snprintf(buf, size, "%s", *rest == '\0' ? "/" : rest);
+		return (buf);
+	}
+	if (isalpha((u_char)copy[0]) && copy[1] == ':' &&
+	    path_end(copy[2])) {
+		snprintf(buf, size, "/%c%s", tolower((u_char)copy[0]),
+		    copy + 2);
+		return (buf);
+	}
+	return (path);
 }
