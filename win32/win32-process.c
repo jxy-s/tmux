@@ -783,6 +783,27 @@ process_std_start(struct process_pipe *pipes[3], int ok)
 	}
 }
 
+/*
+ * Run a stand-in in place of a program that cannot be started: on Unix the
+ * child is forked first and its exec fails afterwards, so the pane, job or
+ * pipe exists and its process exits with status 1 (spawn.c, job.c). The
+ * stand-in is this tmux.exe, which exits at once (win32-compat.c).
+ */
+static pid_t
+process_spawn_failed(const struct win32_spawn *sp)
+{
+	static char		*argv[] = { "tmux", WIN32_EXEC_FAILED, NULL };
+	struct win32_spawn	 copy = *sp;
+	char			 self[MAX_PATH];
+
+	if (sp->argv == argv || GetModuleFileNameA(NULL, self,
+	    sizeof self) == 0)
+		return (-1);
+	copy.file = self;
+	copy.argv = argv;
+	return (win32_spawn(&copy));
+}
+
 pid_t
 win32_spawn(const struct win32_spawn *sp)
 {
@@ -806,7 +827,7 @@ win32_spawn(const struct win32_spawn *sp)
 	if ((file = process_resolve(sp->file, sp->env)) == NULL) {
 		log_debug("%s: %s: not found", __func__, sp->file);
 		errno = ENOENT;
-		return (-1);
+		return (process_spawn_failed(sp));
 	}
 	if (sp->console == NULL &&
 	    process_std_handles(sp->fds, std, pipes) != 0) {
@@ -907,7 +928,7 @@ win32_spawn(const struct win32_spawn *sp)
 		if (job != NULL)
 			CloseHandle(job);
 		errno = saved;
-		return (-1);
+		return (process_spawn_failed(sp));
 	}
 	if (job != NULL) {
 		if (!AssignProcessToJobObject(job, pi.hProcess)) {
