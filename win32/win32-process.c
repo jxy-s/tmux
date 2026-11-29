@@ -738,7 +738,11 @@ win32_spawn(const struct win32_spawn *sp)
 		    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, list,
 		    nlist * sizeof *list, NULL, NULL);
 		inherit = TRUE;
-		flags = CREATE_NO_WINDOW;
+		/*
+		 * Without a console of our own (the server), a console child
+		 * would open a window; with one (a client), it shares ours.
+		 */
+		flags = (GetConsoleCP() == 0) ? CREATE_NO_WINDOW : 0;
 	}
 
 	line = process_command_line(file, sp->argv);
@@ -980,3 +984,34 @@ process_shell_init(void)
 #pragma section(".CRT$XCU", read)
 __declspec(allocate(".CRT$XCU")) __attribute__((used))
 static void (*process_shell_init_p)(void) = process_shell_init;
+
+/*
+ * system(3) runs the command with the system shell, as POSIX says, rather
+ * than the CRT's cmd.exe; the client uses it for lock-command.
+ */
+int
+system(const char *command)
+{
+	struct win32_spawn	 sp;
+	const char		*argv[4];
+	pid_t			 pid;
+	int			 status;
+
+	if (command == NULL)
+		return (1);
+	memset(&sp, 0, sizeof sp);
+	argv[0] = "sh";
+	argv[1] = "-c";
+	argv[2] = command;
+	argv[3] = NULL;
+	sp.file = _PATH_BSHELL;
+	sp.argv = (char *const *)argv;
+	sp.fds[0] = STDIN_FILENO;
+	sp.fds[1] = STDOUT_FILENO;
+	sp.fds[2] = STDERR_FILENO;
+	if ((pid = win32_spawn(&sp)) == -1)
+		return (-1);
+	if (waitpid(pid, &status, 0) == -1)
+		return (-1);
+	return (status);
+}
