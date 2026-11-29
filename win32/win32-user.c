@@ -15,13 +15,15 @@
  */
 
 /*
- * Users, groups and file ownership. A SID maps to a synthetic id held in
- * uid_t/gid_t: 0 for LocalSystem (the only "root"), otherwise a 31-bit
- * hash of the SID, so every process computes the same id for the same SID
- * without sharing state. A table remembers the SIDs seen so ids can be
- * turned back into accounts. File modes are derived from the owner and
- * DACL: group and other bits reflect access granted to any SID other than
- * the owner and LocalSystem, which is what tmux's permission checks ask.
+ * Users, groups and file ownership. A SID maps to an id held in
+ * uid_t/gid_t by Cygwin's scheme, so ids match id -u in Git Bash, Cygwin
+ * and MSYS2 (win32_sid_id); SIDs it cannot place without asking a domain
+ * controller get a 31-bit hash. No account is uid 0: tmux's default
+ * access for root never applies, and SYSTEM, like anyone else, needs
+ * server-access. A table remembers the SIDs seen so ids can be turned
+ * back into accounts. File modes are derived from the owner and DACL:
+ * group and other bits reflect access granted to any SID other than the
+ * owner and LocalSystem, which is what tmux's permission checks ask.
  */
 
 #include <sys/types.h>
@@ -31,6 +33,7 @@
 #include <errno.h>
 #include <grp.h>
 #include <pwd.h>
+#include <ntsecapi.h>
 #include <sddl.h>
 #include <string.h>
 #include <unistd.h>
@@ -46,6 +49,120 @@ struct user_id {
 static struct user_id	*user_ids;
 static u_int		 user_nids;
 static SRWLOCK		 user_lock = SRWLOCK_INIT;
+
+/*
+ * The domain part (all but the last subauthority) of the machine's account
+ * domain SID or, for primary, its primary domain's SID; NULL if none.
+ */
+static PSID
+user_domain_sid(int primary)
+{
+	static PSID			 sids[2];
+	static int			 done[2];
+	LSA_OBJECT_ATTRIBUTES		 attr;
+	LSA_HANDLE			 policy;
+	POLICY_ACCOUNT_DOMAIN_INFO	*account;
+	POLICY_PRIMARY_DOMAIN_INFO	*domain;
+	PSID				 sid = NULL;
+	void				*info;
+	DWORD				 len;
+
+	if (done[primary])
+		return (sids[primary]);
+	done[primary] = 1;
+	memset(&attr, 0, sizeof attr);
+	if (LsaOpenPolicy(NULL, &attr, POLICY_VIEW_LOCAL_INFORMATION,
+	    &policy) != 0)
+		return (NULL);
+	if (LsaQueryInformationPolicy(policy, primary ?
+	    PolicyPrimaryDomainInformation : PolicyAccountDomainInformation,
+	    &info) == 0) {
+		if (primary) {
+			domain = info;
+			sid = domain->Sid;
+		} else {
+			account = info;
+			sid = account->DomainSid;
+		}
+		if (sid != NULL && IsValidSid(sid)) {
+			len = GetLengthSid(sid);
+			sids[primary] = xmalloc(len);
+			CopySid(len, sids[primary], sid);
+		}
+		LsaFreeMemory(info);
+	}
+	LsaClose(policy);
+	return (sids[primary]);
+}
+
+/* Is sid the domain SID dom plus one RID? */
+static int
+user_in_domain(PSID sid, PSID dom)
+{
+	UCHAR	n, i;
+
+	if (dom == NULL)
+		return (0);
+	n = *GetSidSubAuthorityCount(dom);
+	if (*GetSidSubAuthorityCount(sid) != n + 1 ||
+	    memcmp(GetSidIdentifierAuthority(sid),
+	    GetSidIdentifierAuthority(dom), sizeof (SID_IDENTIFIER_AUTHORITY))
+	    != 0)
+		return (0);
+	for (i = 0; i < n; i++) {
+		if (*GetSidSubAuthority(sid, i) != *GetSidSubAuthority(dom, i))
+			return (0);
+	}
+	return (1);
+}
+
+/*
+ * Cygwin's id for a SID ("POSIX accounts, permission, and security" in the
+ * Cygwin manual; checked against mkpasswd and mkgroup), or -1 if it needs
+ * a domain controller (trusted domains) or has no rule.
+ */
+static uid_t
+user_cygwin_id(PSID sid)
+{
+	SID_IDENTIFIER_AUTHORITY	*auth;
+	UCHAR				 n;
+	DWORD				 a, s0, last;
+
+	auth = GetSidIdentifierAuthority(sid);
+	if (auth->Value[0] != 0 || auth->Value[1] != 0 ||
+	    auth->Value[2] != 0 || auth->Value[3] != 0)
+		return ((uid_t)-1);
+	a = ((DWORD)auth->Value[4] << 8) | auth->Value[5];
+	n = *GetSidSubAuthorityCount(sid);
+	if (n == 0)
+		return ((uid_t)-1);
+	s0 = *GetSidSubAuthority(sid, 0);
+	last = *GetSidSubAuthority(sid, n - 1);
+
+	if (a == 5) {
+		if (n == 1)
+			return (s0);			/* S-1-5-18: 18 */
+		if (s0 == 32 && n == 2)
+			return (last);			/* BUILTIN: RID */
+		if (s0 == 21) {
+			if (user_in_domain(sid, user_domain_sid(0)))
+				return (0x30000 + last);
+			if (user_in_domain(sid, user_domain_sid(1)))
+				return (0x100000 + last);
+			return ((uid_t)-1);
+		}
+		if (s0 == 80)
+			return (0x50000 + (last & 0xffff));	/* NT SERVICE */
+		if (n == 2)
+			return (0x1000 * s0 + last);
+		return ((uid_t)-1);
+	}
+	if (a == 16 && n == 1)
+		return (0x60000 + s0);		/* mandatory label */
+	if (n == 1 && a < 256 && s0 < 256)
+		return (0x10000 + 0x100 * a + s0);
+	return ((uid_t)-1);
+}
 
 static int
 user_is_system(PSID sid)
@@ -73,9 +190,7 @@ win32_sid_id(PSID sid)
 
 	if (sid == NULL || !IsValidSid(sid))
 		return ((uid_t)-1);
-	if (user_is_system(sid))
-		id = 0;
-	else {
+	if ((id = user_cygwin_id(sid)) == (uid_t)-1) {
 		len = GetLengthSid(sid);
 		for (i = 0; i < len; i++) {
 			hash ^= cp[i];
