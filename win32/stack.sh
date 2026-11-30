@@ -15,8 +15,9 @@
 #                        git rebase --continue.
 #
 # Fix a patch with git commit --fixup and push it as it is; the next sync
-# squashes it. A new release branch is a sync of a copy of win32 onto the
-# upstream tag: git switch -c release-3.8 win32 && win32/stack.sh sync 3.8
+# squashes it. A new release branch is a sync of a copy of the windows
+# branch onto the upstream tag:
+# git switch -c release-3.8 windows && win32/stack.sh sync 3.8
 
 UPSTREAM=${UPSTREAM:-upstream/master}
 MARKER='Start the Windows patch stack on '
