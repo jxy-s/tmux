@@ -26,6 +26,11 @@
 
 #include "tmux.h"
 
+#ifdef _WIN32
+/* The drag state below would clash with the SIZE type from windef.h. */
+#define SIZE POPUP_SIZE
+#endif
+
 struct popup_data {
 	struct client		 *c;
 	struct cmdq_item	 *item;
