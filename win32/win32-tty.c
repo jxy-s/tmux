@@ -44,6 +44,8 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include <ntsecapi.h>
+
 #include "tmux.h"
 #include "win32.h"
 
@@ -86,7 +88,6 @@ struct tty_remote {
 static struct tty_proxy		*tty_proxies;
 static struct tty_remote	*tty_remotes;
 static SRWLOCK			 tty_lock = SRWLOCK_INIT;
-static volatile LONG		 tty_next;
 
 /* The console's original modes, restored at exit. */
 static int			 tty_saved;
@@ -487,7 +488,8 @@ win32_tty_export(int fd, struct win32_fdpass *rec, DWORD pid)
 {
 	struct tty_proxy	*tp;
 	HANDLE			 h;
-	int			 pair[2], lazy;
+	int			 pair[2], lazy, tries;
+	ULONG			 n;
 	char			*name;
 	wchar_t			 event[80];
 
@@ -510,17 +512,36 @@ win32_tty_export(int fd, struct win32_fdpass *rec, DWORD pid)
 	tp->out = CreateFileW(L"CONOUT$", GENERIC_READ|GENERIC_WRITE,
 	    FILE_SHARE_READ|FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
 
-	swprintf(rec->section, nitems(rec->section), L"Local\\tmux-tty-%lu-%ld",
-	    GetCurrentProcessId(), InterlockedIncrement(&tty_next));
-	tp->section = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL,
-	    PAGE_READWRITE, 0, sizeof *tp->shared, rec->section);
-	if (tp->section == NULL)
-		fatalx("CreateFileMapping failed");
+	/*
+	 * Local\ is shared by every account in this session, so the name is
+	 * random and one that already exists was made by someone else.
+	 */
+	for (tries = 0;; tries++) {
+		if (tries == 8 || !RtlGenRandom(&n, sizeof n))
+			fatalx("no console section name");
+		swprintf(rec->section, nitems(rec->section),
+		    L"Local\\tmux-tty-%lu-%lu", GetCurrentProcessId(), n);
+		tp->section = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL,
+		    PAGE_READWRITE, 0, sizeof *tp->shared, rec->section);
+		if (tp->section == NULL)
+			fatalx("CreateFileMapping failed");
+		if (GetLastError() == ERROR_ALREADY_EXISTS) {
+			CloseHandle(tp->section);
+			continue;
+		}
+		/*
+		 * Named only so the server can check a pushed handle is
+		 * this one.
+		 */
+		swprintf(event, nitems(event), L"%ls-event", rec->section);
+		tp->event = CreateEventW(NULL, FALSE, FALSE, event);
+		if (tp->event == NULL || GetLastError() != ERROR_ALREADY_EXISTS)
+			break;
+		CloseHandle(tp->event);
+		CloseHandle(tp->section);
+	}
 	tp->shared = MapViewOfFile(tp->section, FILE_MAP_ALL_ACCESS, 0, 0,
 	    sizeof *tp->shared);
-	/* Named only so the server can check a pushed handle is this one. */
-	swprintf(event, nitems(event), L"%ls-event", rec->section);
-	tp->event = CreateEventW(NULL, FALSE, FALSE, event);
 	tty_current(&tp->shared->tio);
 	if (tty_size(tp->out, &tp->shared->ws) != 0) {
 		tp->shared->ws.ws_col = 80;
