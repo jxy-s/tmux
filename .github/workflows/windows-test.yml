@@ -47,8 +47,18 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
+      # The setup action comes from this workflow's own commit: the commit
+      # under test (a release branch) may carry older CI files.
+      - name: ci files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .ci
+          sparse-checkout: .github
+          persist-credentials: false
+
       - name: setup
-        uses: ./.github/actions/windows-setup
+        uses: ./.ci/.github/actions/windows-setup
         with:
           arch: ${{ matrix.arch }}
 
