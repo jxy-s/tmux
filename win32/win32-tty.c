@@ -44,6 +44,8 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include <ntsecapi.h>
+
 #include "tmux.h"
 #include "win32.h"
 
@@ -86,7 +88,6 @@ struct tty_remote {
 static struct tty_proxy		*tty_proxies;
 static struct tty_remote	*tty_remotes;
 static SRWLOCK			 tty_lock = SRWLOCK_INIT;
-static volatile LONG		 tty_next;
 
 /* The console's original modes, restored at exit. */
 static int			 tty_saved;
@@ -450,17 +451,47 @@ tty_reader(void *arg)
 }
 
 /*
+ * Duplicate the section and event into the server, so it needs neither the
+ * section's name, which is private to this session (an SSH login is in
+ * session 0), nor PROCESS_DUP_HANDLE on this process, which an unelevated
+ * server lacks on an elevated client. If the server cannot be opened (an
+ * elevated one, from an unelevated client) it pulls them as before.
+ */
+static void
+tty_push(struct tty_proxy *tp, struct win32_fdpass *rec, DWORD pid)
+{
+	HANDLE	process, section, event;
+
+	if ((process = OpenProcess(PROCESS_DUP_HANDLE, FALSE, pid)) == NULL)
+		return;
+	if (DuplicateHandle(GetCurrentProcess(), tp->section, process,
+	    &section, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+		if (DuplicateHandle(GetCurrentProcess(), tp->event, process,
+		    &event, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+			rec->section_handle = (uint64_t)(uintptr_t)section;
+			rec->event = (uint64_t)(uintptr_t)event;
+			rec->pushed = 1;
+		} else
+			DuplicateHandle(process, section, NULL, NULL, 0, FALSE,
+			    DUPLICATE_CLOSE_SOURCE);
+	}
+	CloseHandle(process);
+}
+
+/*
  * A console fd is being passed to the server: start a proxy and return the
  * socket to duplicate into the server, filling in the record. Any other
  * CRT fd gets a plain bridge.
  */
 SOCKET
-win32_tty_export(int fd, struct win32_fdpass *rec)
+win32_tty_export(int fd, struct win32_fdpass *rec, DWORD pid)
 {
 	struct tty_proxy	*tp;
 	HANDLE			 h;
-	int			 pair[2], lazy;
+	int			 pair[2], lazy, tries;
+	ULONG			 n;
 	char			*name;
+	wchar_t			 event[80];
 
 	h = tty_handle(fd);
 	if (!tty_is_console(h)) {
@@ -481,15 +512,36 @@ win32_tty_export(int fd, struct win32_fdpass *rec)
 	tp->out = CreateFileW(L"CONOUT$", GENERIC_READ|GENERIC_WRITE,
 	    FILE_SHARE_READ|FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
 
-	swprintf(rec->section, nitems(rec->section), L"Local\\tmux-tty-%lu-%ld",
-	    GetCurrentProcessId(), InterlockedIncrement(&tty_next));
-	tp->section = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL,
-	    PAGE_READWRITE, 0, sizeof *tp->shared, rec->section);
-	if (tp->section == NULL)
-		fatalx("CreateFileMapping failed");
+	/*
+	 * Local\ is shared by every account in this session, so the name is
+	 * random and one that already exists was made by someone else.
+	 */
+	for (tries = 0;; tries++) {
+		if (tries == 8 || !RtlGenRandom(&n, sizeof n))
+			fatalx("no console section name");
+		swprintf(rec->section, nitems(rec->section),
+		    L"Local\\tmux-tty-%lu-%lu", GetCurrentProcessId(), n);
+		tp->section = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL,
+		    PAGE_READWRITE, 0, sizeof *tp->shared, rec->section);
+		if (tp->section == NULL)
+			fatalx("CreateFileMapping failed");
+		if (GetLastError() == ERROR_ALREADY_EXISTS) {
+			CloseHandle(tp->section);
+			continue;
+		}
+		/*
+		 * Named only so the server can check a pushed handle is
+		 * this one.
+		 */
+		swprintf(event, nitems(event), L"%ls-event", rec->section);
+		tp->event = CreateEventW(NULL, FALSE, FALSE, event);
+		if (tp->event == NULL || GetLastError() != ERROR_ALREADY_EXISTS)
+			break;
+		CloseHandle(tp->event);
+		CloseHandle(tp->section);
+	}
 	tp->shared = MapViewOfFile(tp->section, FILE_MAP_ALL_ACCESS, 0, 0,
 	    sizeof *tp->shared);
-	tp->event = CreateEventW(NULL, FALSE, FALSE, NULL);
 	tty_current(&tp->shared->tio);
 	if (tty_size(tp->out, &tp->shared->ws) != 0) {
 		tp->shared->ws.ws_col = 80;
@@ -499,6 +551,7 @@ win32_tty_export(int fd, struct win32_fdpass *rec)
 	rec->kind = WIN32_FDPASS_TTY;
 	rec->event_pid = GetCurrentProcessId();
 	rec->event = (uint64_t)(uintptr_t)tp->event;
+	tty_push(tp, rec, pid);
 	name = ttyname(fd);
 	strlcpy(rec->ttyname, name == NULL ? "" : name, sizeof rec->ttyname);
 
@@ -520,9 +573,87 @@ win32_tty_export(int fd, struct win32_fdpass *rec)
 	return ((SOCKET)tp->peer);
 }
 
+/*
+ * Does a counted string (an NtQueryObject answer) end with s? winternl.h
+ * needs macros win32-platform.h removes, so the structure is declared here.
+ */
+struct tty_ustring {
+	USHORT	 length;
+	USHORT	 maximum;
+	wchar_t	*buffer;
+};
+static int
+tty_ends_with(const struct tty_ustring *us, const wchar_t *s)
+{
+	size_t	n = wcslen(s), len = us->length / sizeof (wchar_t);
+
+	return (len >= n && wmemcmp(us->buffer + len - n, s, n) == 0);
+}
+
+/* Is h an object of this type whose name ends with this one? */
+static int
+tty_handle_is(HANDLE h, const wchar_t *type, const wchar_t *name)
+{
+	LONG	(NTAPI *query)(HANDLE, int, void *, ULONG, ULONG *);
+	union {
+		struct tty_ustring	 us;
+		char			 buf[1024];
+	}				 info;
+	ULONG				 len;
+
+	query = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"),
+	    "NtQueryObject");
+	if (query == NULL || query(h, 2 /* ObjectTypeInformation */, &info,
+	    sizeof info, &len) != 0 ||
+	    info.us.length != wcslen(type) * sizeof (wchar_t) ||
+	    !tty_ends_with(&info.us, type))
+		return (0);
+	return (query(h, 1 /* ObjectNameInformation */, &info, sizeof info,
+	    &len) == 0 && tty_ends_with(&info.us, name));
+}
+
+/*
+ * Take the section and event a client pushed into this process. The values
+ * come from the client, so each must be the object the client named: of the
+ * right type, with the name the client made, which holds the pid of the
+ * socket's peer. Anything else is left alone: it may be this process's own
+ * handle, or another client's.
+ */
+static void
+tty_take_pushed(struct tty_remote *tr, const struct win32_fdpass *rec,
+    DWORD pid)
+{
+	HANDLE	 section = (HANDLE)(uintptr_t)rec->section_handle;
+	HANDLE	 event = (HANDLE)(uintptr_t)rec->event;
+	wchar_t	 prefix[64], name[80], event_name[96];
+	size_t	 n;
+
+	swprintf(prefix, nitems(prefix), L"Local\\tmux-tty-%lu-", pid);
+	n = wcslen(prefix);
+	if (wmemchr(rec->section, L'\0', nitems(rec->section)) == NULL ||
+	    wcsncmp(rec->section, prefix, n) != 0 ||
+	    wcsspn(rec->section + n, L"0123456789") !=
+	    wcslen(rec->section + n)) {
+		log_debug("%s: bad section name for %s", __func__, tr->name);
+		return;
+	}
+	swprintf(name, nitems(name), L"\\%ls", rec->section + 6);
+	swprintf(event_name, nitems(event_name), L"%ls-event", name);
+	if (!tty_handle_is(section, L"Section", name) ||
+	    !tty_handle_is(event, L"Event", event_name)) {
+		log_debug("%s: bad pushed handles for %s", __func__, tr->name);
+		return;
+	}
+	log_debug("%s: pushed handles for %s", __func__, tr->name);
+	tr->section = section;
+	tr->shared = MapViewOfFile(section, FILE_MAP_ALL_ACCESS, 0, 0,
+	    sizeof *tr->shared);
+	tr->event = event;
+}
+
 /* A terminal socket arrived from a client: remember what goes with it. */
 void
-win32_tty_import(int fd, const struct win32_fdpass *rec)
+win32_tty_import(int fd, const struct win32_fdpass *rec, DWORD pid)
 {
 	struct tty_remote	*tr;
 	HANDLE			 process;
@@ -530,17 +661,22 @@ win32_tty_import(int fd, const struct win32_fdpass *rec)
 	tr = xcalloc(1, sizeof *tr);
 	tr->fd = fd;
 	strlcpy(tr->name, rec->ttyname, sizeof tr->name);
-	tr->section = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE,
-	    rec->section);
-	if (tr->section != NULL)
-		tr->shared = MapViewOfFile(tr->section, FILE_MAP_ALL_ACCESS,
-		    0, 0, sizeof *tr->shared);
-	process = OpenProcess(PROCESS_DUP_HANDLE, FALSE, rec->event_pid);
-	if (process != NULL) {
-		DuplicateHandle(process, (HANDLE)(uintptr_t)rec->event,
-		    GetCurrentProcess(), &tr->event, 0, FALSE,
-		    DUPLICATE_SAME_ACCESS);
-		CloseHandle(process);
+	if (rec->pushed)
+		tty_take_pushed(tr, rec, pid);
+	else {
+		tr->section = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE,
+		    rec->section);
+		if (tr->section != NULL)
+			tr->shared = MapViewOfFile(tr->section,
+			    FILE_MAP_ALL_ACCESS, 0, 0, sizeof *tr->shared);
+		process = OpenProcess(PROCESS_DUP_HANDLE, FALSE,
+		    rec->event_pid);
+		if (process != NULL) {
+			DuplicateHandle(process, (HANDLE)(uintptr_t)rec->event,
+			    GetCurrentProcess(), &tr->event, 0, FALSE,
+			    DUPLICATE_SAME_ACCESS);
+			CloseHandle(process);
+		}
 	}
 	if (tr->shared == NULL) {
 		log_debug("%s: no shared section for %s", __func__, tr->name);
