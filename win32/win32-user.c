@@ -301,6 +301,62 @@ user_self(uid_t *uid, gid_t *gid)
 		*gid = self_gid;
 }
 
+static void
+user_grant(HANDLE object, PSID sid, DWORD access)
+{
+	PSECURITY_DESCRIPTOR	 sd;
+	PACL			 dacl, new;
+	EXPLICIT_ACCESS_W	 ea;
+
+	if (GetSecurityInfo(object, SE_KERNEL_OBJECT,
+	    DACL_SECURITY_INFORMATION, NULL, NULL, &dacl, NULL,
+	    &sd) != ERROR_SUCCESS)
+		return;
+	memset(&ea, 0, sizeof ea);
+	ea.grfAccessPermissions = access;
+	ea.grfAccessMode = GRANT_ACCESS;
+	ea.grfInheritance = NO_INHERITANCE;
+	ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+	ea.Trustee.TrusteeType = TRUSTEE_IS_USER;
+	ea.Trustee.ptstrName = sid;
+	if (SetEntriesInAclW(1, &ea, dacl, &new) == ERROR_SUCCESS) {
+		SetSecurityInfo(object, SE_KERNEL_OBJECT,
+		    DACL_SECURITY_INFORMATION, NULL, NULL, new, NULL);
+		LocalFree(new);
+	}
+	LocalFree(sd);
+}
+
+/*
+ * Let the user's own processes query this one if it is elevated. An
+ * elevated token's default DACL grants Administrators, SYSTEM and its logon
+ * session only, so an unelevated server of the same user in another logon
+ * session (this client over SSH) could not open the process or its token
+ * for getpeereid and refused the client. Query rights only: no duplicate,
+ * impersonate or write access.
+ */
+void
+win32_grant_self_query(void)
+{
+	HANDLE			 token;
+	TOKEN_ELEVATION		 elevation;
+	TOKEN_USER		*user;
+	DWORD			 len;
+
+	if (!OpenProcessToken(GetCurrentProcess(),
+	    TOKEN_QUERY|READ_CONTROL|WRITE_DAC, &token))
+		return;
+	if (GetTokenInformation(token, TokenElevation, &elevation,
+	    sizeof elevation, &len) && elevation.TokenIsElevated &&
+	    (user = token_info(token, TokenUser)) != NULL) {
+		user_grant(GetCurrentProcess(), user->User.Sid,
+		    PROCESS_QUERY_LIMITED_INFORMATION);
+		user_grant(token, user->User.Sid, TOKEN_QUERY);
+		free(user);
+	}
+	CloseHandle(token);
+}
+
 uid_t
 getuid(void)
 {
