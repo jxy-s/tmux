@@ -24,7 +24,6 @@ on:
 
 permissions:
   contents: write
-  issues: write
   actions: read
 
 concurrency:
@@ -203,31 +202,3 @@ jobs:
         if: env.DRY != 'true'
         run: git push origin --delete "ci/candidate/$BRANCH"
 
-  report:
-    needs: [plan, test, release]
-    if: failure()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: issue
-        env:
-          TAG: ${{ needs.plan.outputs.tag }}
-          BRANCH: ${{ needs.plan.outputs.branch }}
-          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          PLAN: ${{ needs.plan.result }}
-          TEST: ${{ needs.test.result }}
-        run: |
-          if [ "$PLAN" = failure ]; then
-            what="syncing $BRANCH onto $TAG (a conflict: resolve by hand with win32/stack.sh sync $TAG on $BRANCH)"
-          elif [ "$TEST" = failure ]; then
-            what="building or testing $BRANCH"
-          else
-            what="making the draft release"
-          fi
-          body="The release workflow for upstream $TAG failed at $what. Run: $RUN"
-          if [ "$DRY" = true ]; then
-            echo "$body" >>"$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          gh label create windows-release --color B60205 --force >/dev/null
-          gh issue create --label windows-release --title "Release of tmux $TAG for Windows failed" --body "$body"

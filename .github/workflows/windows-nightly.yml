@@ -1,9 +1,9 @@
 name: 'Windows nightly'
 
 # The tracking track (.claude/docs/fork-maintenance.md in the dev tree):
-# sync the windows branch's stack onto upstream master, build and test both arches and
-# the Unix build, and fast-forward the windows branch only if all pass. On a failure,
-# bisect the upstream range and open or update one issue.
+# sync the windows branch's stack onto upstream master, build and test both
+# arches and the Unix build, and fast-forward the windows branch only if all
+# pass. On a failure, bisect the upstream range into the run's summary.
 
 on:
   schedule:
@@ -27,7 +27,6 @@ on:
 
 permissions:
   contents: write
-  issues: write
   actions: read
 
 concurrency:
@@ -131,20 +130,13 @@ jobs:
           name: promoted-arm64
           path: results-arm64/results.txt
 
-      - name: close issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          for n in $(gh issue list --label windows-sync --state open --json number --jq '.[].number'); do
-            gh issue close "$n" --comment "Synced onto upstream ${{ needs.sync.outputs.new_base }} in ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}."
-          done
-
       # The candidate is the windows branch now; a failed run keeps its for debugging.
       - name: delete candidate
         run: git push origin --delete "ci/candidate/$SOURCE"
 
-  report:
+  # A failed run is reported by GitHub's own notifications; this job adds
+  # the first bad upstream commit to the run's summary.
+  bisect:
     needs: [sync, test]
     if: failure() && needs.sync.outputs.stack != ''
     runs-on: windows-2025
@@ -207,10 +199,8 @@ jobs:
           [ -z "$first" ] || git log -1 --format='first bad upstream commit: %h %s' "$first" |
               tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: issue
+      - name: summary
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           STEP: ${{ steps.step.outputs.step }}
           SCRIPTS: ${{ steps.step.outputs.scripts }}
           FIRST: ${{ steps.bisect.outputs.first }}
@@ -239,14 +229,4 @@ jobs:
               win32/stack.sh sync ${FIRST:-$NEW}
           EOF
           )
-          if [ "$SOURCE" != windows ]; then
-            printf '%s\n' "$body" >>"$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          gh label create windows-sync --color B60205 --force >/dev/null
-          n=$(gh issue list --label windows-sync --state open --json number --jq '.[0].number // empty')
-          if [ -n "$n" ]; then
-            gh issue comment "$n" --body "$body"
-          else
-            gh issue create --label windows-sync --title "Nightly sync onto upstream failed" --body "$body"
-          fi
+          printf '%s\n' "$body" >>"$GITHUB_STEP_SUMMARY"
