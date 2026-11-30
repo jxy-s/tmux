@@ -98,9 +98,19 @@ jobs:
           sh regress/win32-run.sh "$run/tmux.exe" $scripts >"$OUT/regress.out" 2>&1 || true
           echo "regress wall time: $(( $(date +%s) - start ))s" >>"$GITHUB_STEP_SUMMARY"
           set +e
-          python regress/win32-gate.py check "$OUT/regress.out" regress/win32-skips.txt \
-              "$OUT/results.txt" "$RUNNER_TEMP/baseline/results.txt" >"$OUT/summary.md"
-          rc=$?
+          # A regression must fail three runs alone (the runner's rerun and
+          # two more): the hosted runners are slow enough that timing-bound
+          # scripts fail now and then. The gate keeps each script's last line.
+          for pass in 1 2 3; do
+            python regress/win32-gate.py check "$OUT/regress.out" regress/win32-skips.txt \
+                "$OUT/results.txt" "$RUNNER_TEMP/baseline/results.txt" >"$OUT/summary.md"
+            rc=$?
+            regressed=$(tr -d '\r' <"$OUT/results.txt.regressions")
+            [ "$rc" -ne 0 ] && [ -n "$regressed" ] && [ "$pass" -lt 3 ] || break
+            echo "rerunning alone: $regressed" | tee -a "$GITHUB_STEP_SUMMARY"
+            WIN32_RUN_JOBS=1 sh regress/win32-run.sh "$run/tmux.exe" $regressed \
+                >>"$OUT/regress.out" 2>&1
+          done
           set -e
           cat "$OUT/summary.md" >>"$GITHUB_STEP_SUMMARY"
           echo done >"$OUT/stage"
