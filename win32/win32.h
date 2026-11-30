@@ -101,6 +101,7 @@ int	 win32_tty_winsize(int, struct winsize *);
 uid_t	 win32_sid_id(PSID);
 PSID	 win32_id_sid(uid_t);
 int	 win32_token_ids(HANDLE, uid_t *, gid_t *);
+void	 win32_grant_self_query(void);
 int	 win32_protect_path(const char *, int);
 
 #endif
