@@ -205,7 +205,8 @@ fdpass_send_record(struct fdpass_conn *fc, int fd)
 	memset(&msg, 0, sizeof msg);
 	if (win32_fd_is_socket(fd))
 		s = (SOCKET)fd;
-	else if ((s = win32_tty_export(fd, &msg.record)) == INVALID_SOCKET)
+	else if ((s = win32_tty_export(fd, &msg.record, pid)) ==
+	    INVALID_SOCKET)
 		return (-1);
 	if (WSADuplicateSocketW(s, pid, &msg.record.info) != 0) {
 		win32_set_errno_wsa();
@@ -277,6 +278,7 @@ fdpass_import(struct fdpass_conn *fc)
 	struct win32_fdpass	*rec = &fc->record;
 	SOCKET			 s;
 	int			 newfd;
+	DWORD			 pid;
 
 	s = WSASocketW(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO,
 	    FROM_PROTOCOL_INFO, &rec->info, 0, WSA_FLAG_NO_HANDLE_INHERIT);
@@ -285,8 +287,11 @@ fdpass_import(struct fdpass_conn *fc)
 		    WSAGetLastError());
 		newfd = -1;
 	} else if ((newfd = win32_fd_socket(s)) != -1) {
-		if (rec->kind == WIN32_FDPASS_TTY)
-			win32_tty_import(newfd, rec);
+		if (rec->kind == WIN32_FDPASS_TTY) {
+			if (fdpass_peer_pid(fc, &pid) != 0)
+				pid = 0;
+			win32_tty_import(newfd, rec, pid);
+		}
 		else if (rec->kind == WIN32_FDPASS_LAZY)
 			win32_bridge_lazy(newfd);
 	}
