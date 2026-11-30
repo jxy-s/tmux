@@ -1,0 +1,57 @@
+name: 'Windows setup'
+description: >-
+  Developer environment for the native Windows build on a hosted runner:
+  winflexbison, the VS environment with clang-cl, and MSYS2's python3 for
+  the regress scripts (WIN32_RUN_PYTHON).
+
+inputs:
+  arch:
+    description: 'x64 or arm64'
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # Not on the runner images; the Chocolatey feed was unreliable.
+    - name: winflexbison
+      shell: pwsh
+      run: |
+        $zip = "$env:RUNNER_TEMP\winflexbison.zip"
+        Invoke-WebRequest -Uri https://github.com/lexxmark/winflexbison/releases/download/v2.5.25/win_flex_bison-2.5.25.zip -OutFile $zip
+        $h = (Get-FileHash $zip -Algorithm SHA256).Hash
+        if ($h -ne '8d324b62be33604b2c45ad1dd34ab93d722534448f55a16ca7292de32b6ac135') {
+          throw "winflexbison hash mismatch: $h"
+        }
+        Expand-Archive -Force $zip "$env:RUNNER_TEMP\winflexbison"
+        "$env:RUNNER_TEMP\winflexbison" | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+
+    - name: developer environment
+      shell: pwsh
+      run: |
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $vs = & $vswhere -latest -products * -property installationPath
+        $bat = if ('${{ inputs.arch }}' -eq 'arm64') { 'vcvarsarm64.bat' } else { 'vcvars64.bat' }
+        cmd /c "`"$vs\VC\Auxiliary\Build\$bat`" >nul && set" | ForEach-Object {
+          if ($_ -match '^([^=]+)=(.*)$') {
+            "$($matches[1])=$($matches[2])" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          }
+        }
+        "C:\Program Files\LLVM\bin" | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+
+    - name: msys2 python
+      id: msys2
+      uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+      with:
+        msystem: MSYS
+        update: false
+        install: python
+
+    # Git's /tmp line, so both runtimes agree on /tmp.
+    - name: regress python
+      shell: bash
+      env:
+        MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+      run: |
+        msys=$(cygpath -u "$MSYS2_LOCATION")
+        echo 'none /tmp usertemp binary,posix=0,noacl 0 0' >>"$msys/etc/fstab"
+        echo "WIN32_RUN_PYTHON=$(cygpath -m "$msys/usr/bin/python3.exe")" >>"$GITHUB_ENV"
