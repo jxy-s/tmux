@@ -1,3 +1,46 @@
+# tmux for Windows
+
+This fork builds [tmux](https://github.com/tmux/tmux) natively for Windows:
+the same tmux, with the same commands, options and behavior, compiled with
+clang-cl against the Windows SDK and running panes on ConPTY. It needs no
+Cygwin, MSYS2 or WSL. Upstream does not take Windows support, so Windows
+issues belong here, not in tmux/tmux.
+
+## Installing
+
+1. Download the zip for your machine (x64 or arm64) from the latest
+   [release](https://github.com/jxy-s/tmux/releases).
+2. Unzip it and keep `tmux.exe`, `conpty.dll` and `OpenConsole.exe`
+   together in one directory.
+3. Put that directory on `PATH` and check with `tmux -V`.
+
+If another `tmux.exe` comes first on `PATH` (psmux installs one in
+`%USERPROFILE%\.local\bin`), reorder `PATH` or remove it.
+
+Requirements: Windows 10 (1809 or later) or Windows 11. Panes run `$SHELL`
+when it is set, otherwise PowerShell 7, Windows PowerShell or `cmd.exe`, the
+first one found.
+
+## Releases and branches
+
+- Releases are named after the upstream release they build:
+  `3.8-win32.1` is upstream 3.8 with the first build of the Windows port.
+- `release-3.8` and the like hold the source of each release line.
+- `win32` is the development branch. It follows upstream's master nightly
+  and is tested on every update, but it is not a release.
+
+## Building from source
+
+From a Visual Studio developer prompt with LLVM's `clang-cl` and
+[winflexbison](https://github.com/lexxmark/winflexbison) on `PATH`:
+
+    cmake --preset x64-release
+    cmake --build --preset x64-release
+
+Use `arm64-release` on Arm. The binaries land in `build/<preset>`.
+
+---
+
 # Welcome to tmux!
 
 tmux is a terminal multiplexer: it enables a number of terminals to be created,
