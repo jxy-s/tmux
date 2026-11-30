@@ -36,6 +36,8 @@ struct win32_fdpass {
 	uint32_t		kind;
 	uint32_t		event_pid;	/* owner of event */
 	uint64_t		event;		/* tty: tio changed */
+	uint64_t		section_handle;	/* tty: pushed shared state */
+	uint32_t		pushed;		/* tty: handles are the peer's */
 	WSAPROTOCOL_INFOW	info;
 	char			ttyname[32];
 	wchar_t			section[64];	/* tty: shared state */
@@ -59,6 +61,7 @@ int	 win32_fd_nonblocking(int);
 /* win32-event.c */
 void	 win32_bridge_close(int);
 int	 win32_bridge_fd(int, int *);
+int	 win32_bridge_input(int);
 void	 win32_bridge_lazy(int);
 int	 win32_bridge_unlazy(int);
 
@@ -92,9 +95,11 @@ void	 win32_signal_deliver(int);
 int	 win32_socketpair(int[2]);
 
 /* win32-tty.c */
-SOCKET	 win32_tty_export(int, struct win32_fdpass *);
-void	 win32_tty_import(int, const struct win32_fdpass *);
+SOCKET	 win32_tty_export(int, struct win32_fdpass *, DWORD);
+void	 win32_tty_import(int, const struct win32_fdpass *, DWORD);
 void	 win32_tty_close(int);
+void	 win32_tty_read_lines(int);
+int	 win32_tty_input(void);
 int	 win32_tty_winsize(int, struct winsize *);
 
 /* win32-user.c */
