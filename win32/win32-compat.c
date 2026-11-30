@@ -129,6 +129,7 @@ compat_init(void)
 		setenv("PATH", path, 1);
 		free(path);
 	}
+	win32_grant_self_query();
 	/* Unix has no text mode: no CRLF translation on the standard fds. */
 	_setmode(STDIN_FILENO, _O_BINARY);
 	_setmode(STDOUT_FILENO, _O_BINARY);
