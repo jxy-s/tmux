@@ -34,6 +34,7 @@ osdep_foreground(int fd, DWORD access)
 	JOBOBJECT_BASIC_PROCESS_ID_LIST	*list;
 	HANDLE				 job, h = NULL;
 	DWORD				 size, code;
+	BOOL				 member;
 	int				 i;
 
 	if ((job = win32_pty_job(fd)) == NULL)
@@ -49,7 +50,9 @@ osdep_foreground(int fd, DWORD access)
 		h = OpenProcess(access, FALSE, (DWORD)list->ProcessIdList[i]);
 		if (h == NULL)
 			continue;
-		if (GetExitCodeProcess(h, &code) && code == STILL_ACTIVE)
+		/* The pid may have been reused since the list was taken. */
+		if (GetExitCodeProcess(h, &code) && code == STILL_ACTIVE &&
+		    IsProcessInJob(h, job, &member) && member)
 			break;
 		CloseHandle(h);
 		h = NULL;
