@@ -1,8 +1,8 @@
-name: 'Win32 release'
+name: 'Windows release'
 
 # The stable track: for an upstream release tag, sync its release branch
 # (release-3.8 carries 3.8, 3.8a, ...) onto the tag, build and test it, and
-# open a draft GitHub release <tag>-win32.<N> for the user to smoke-test and
+# open a draft GitHub release <tag>-windows.<N> for the user to smoke-test and
 # publish. A schedule picks up new upstream tags; a manual run with a tag
 # makes the next N, e.g. after fixups on the release branch.
 
@@ -28,7 +28,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: win32-release
+  group: windows-release
   cancel-in-progress: false
 
 env:
@@ -51,7 +51,7 @@ jobs:
       - name: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'push' && github.ref_name || 'win32' }}
+          ref: ${{ github.event_name == 'push' && github.ref_name || 'windows' }}
           fetch-depth: 0
 
       - name: plan
@@ -72,12 +72,12 @@ jobs:
           gh release list --limit 200 --json tagName --jq '.[].tagName' >"$RUNNER_TEMP/releases"
           tag_re=$(echo "$tag" | sed 's/\./[.]/g')
           base_re=$(echo "${branch#release-}" | sed 's/\./[.]/g')
-          n=$(grep -c -E "^$tag_re-win32[.]" "$RUNNER_TEMP/releases" || true)
-          prior=$(grep -c -E "^$base_re[a-z]*-win32[.]" "$RUNNER_TEMP/releases" || true)
+          n=$(grep -c -E "^$tag_re-windows[.]" "$RUNNER_TEMP/releases" || true)
+          prior=$(grep -c -E "^$base_re[a-z]*-windows[.]" "$RUNNER_TEMP/releases" || true)
           {
             echo "tag=$tag"
             echo "branch=$branch"
-            echo "name=$tag-win32.$((n + 1))"
+            echo "name=$tag-windows.$((n + 1))"
             [ "$prior" -gt 0 ] && echo "first=false" || echo "first=true"
           } >>"$GITHUB_OUTPUT"
           echo "tag $tag, branch $branch, $n releases of this tag, $prior of the branch" |
@@ -90,7 +90,7 @@ jobs:
           if git rev-parse -q --verify "refs/remotes/origin/$branch" >/dev/null; then
             git switch -q -C "$branch" "origin/$branch"
           else
-            # A new release branch starts from win32's stack.
+            # A new release branch starts from the windows branch's stack.
             git switch -q -c "$branch"
           fi
           marker=$(sh win32/stack.sh base)
@@ -111,7 +111,7 @@ jobs:
   test:
     needs: plan
     if: needs.plan.outputs.build == 'true'
-    uses: ./.github/workflows/win32-test.yml
+    uses: ./.github/workflows/windows-test.yml
     with:
       ref: ${{ needs.plan.outputs.candidate }}
       baseline: promoted-${{ needs.plan.outputs.branch }}
@@ -229,5 +229,5 @@ jobs:
             echo "$body" >>"$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          gh label create win32-release --color B60205 --force >/dev/null
-          gh issue create --label win32-release --title "Release of tmux $TAG for Windows failed" --body "$body"
+          gh label create windows-release --color B60205 --force >/dev/null
+          gh issue create --label windows-release --title "Release of tmux $TAG for Windows failed" --body "$body"

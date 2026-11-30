@@ -1,4 +1,4 @@
-name: 'Win32 test'
+name: 'Windows test'
 
 # Build and test one commit for the nightly and release workflows: both
 # Windows arches (build, full regress through win32-gate.py against a
@@ -48,7 +48,7 @@ jobs:
           persist-credentials: false
 
       - name: setup
-        uses: ./.github/actions/win32-setup
+        uses: ./.github/actions/windows-setup
         with:
           arch: ${{ matrix.arch }}
 

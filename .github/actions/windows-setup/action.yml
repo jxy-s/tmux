@@ -1,4 +1,4 @@
-name: 'Win32 setup'
+name: 'Windows setup'
 description: >-
   Developer environment for the native Windows build on a hosted runner:
   winflexbison, the VS environment with clang-cl, and MSYS2's python3 for

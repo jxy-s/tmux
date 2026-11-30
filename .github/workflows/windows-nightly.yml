@@ -1,8 +1,8 @@
-name: 'Win32 nightly'
+name: 'Windows nightly'
 
 # The tracking track (.claude/docs/fork-maintenance.md in the dev tree):
-# sync the win32 stack onto upstream master, build and test both arches and
-# the Unix build, and fast-forward win32 only if all pass. On a failure,
+# sync the windows branch's stack onto upstream master, build and test both arches and
+# the Unix build, and fast-forward the windows branch only if all pass. On a failure,
 # bisect the upstream range and open or update one issue.
 
 on:
@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       dry_run:
-        description: 'Do not move win32'
+        description: 'Do not move the windows branch'
         type: boolean
         default: false
       bootstrap:
@@ -31,12 +31,12 @@ permissions:
   actions: read
 
 concurrency:
-  group: win32-nightly-${{ github.ref_name }}
+  group: windows-nightly-${{ github.ref_name }}
   cancel-in-progress: false
 
 env:
   # A push to the dev branch tests the workflow on that branch, dry.
-  SOURCE: ${{ github.event_name == 'push' && github.ref_name || 'win32' }}
+  SOURCE: ${{ github.event_name == 'push' && github.ref_name || 'windows' }}
   FORCE: ${{ github.event_name == 'push' || inputs.force == true }}
 
 jobs:
@@ -90,7 +90,7 @@ jobs:
   test:
     needs: sync
     if: needs.sync.outputs.changed == 'true'
-    uses: ./.github/workflows/win32-test.yml
+    uses: ./.github/workflows/windows-test.yml
     with:
       ref: ${{ needs.sync.outputs.candidate }}
       baseline: promoted
@@ -111,8 +111,8 @@ jobs:
           fetch-depth: 0
 
       # Without --force: fails unless it fast-forwards.
-      - name: fast-forward win32
-        run: git push origin "HEAD:refs/heads/win32"
+      - name: fast-forward windows
+        run: git push origin "HEAD:refs/heads/windows"
 
       - name: results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -136,11 +136,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          for n in $(gh issue list --label win32-sync --state open --json number --jq '.[].number'); do
+          for n in $(gh issue list --label windows-sync --state open --json number --jq '.[].number'); do
             gh issue close "$n" --comment "Synced onto upstream ${{ needs.sync.outputs.new_base }} in ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}."
           done
 
-      # The candidate is win32 now; a failed run keeps its for debugging.
+      # The candidate is the windows branch now; a failed run keeps its for debugging.
       - name: delete candidate
         run: git push origin --delete "ci/candidate/$SOURCE"
 
@@ -188,7 +188,7 @@ jobs:
 
       - name: setup
         if: steps.step.outputs.step == 'build' || steps.step.outputs.step == 'regress'
-        uses: ./.github/actions/win32-setup
+        uses: ./.github/actions/windows-setup
         with:
           arch: x64
 
@@ -226,7 +226,7 @@ jobs:
             first="The failure did not reproduce at the newest upstream commit on x64 (flaky, or arm64 only)."
           fi
           body=$(cat <<EOF
-          The nightly sync of win32 onto upstream failed at **$STEP**.
+          The nightly sync of the windows branch onto upstream failed at **$STEP**.
 
           - Upstream range: https://github.com/tmux/tmux/compare/$OLD...$NEW
           - $first
@@ -235,18 +235,18 @@ jobs:
 
           Reproduce locally:
 
-              git fetch upstream && git switch win32 && git pull
+              git fetch upstream && git switch windows && git pull
               win32/stack.sh sync ${FIRST:-$NEW}
           EOF
           )
-          if [ "$SOURCE" != win32 ]; then
+          if [ "$SOURCE" != windows ]; then
             printf '%s\n' "$body" >>"$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          gh label create win32-sync --color B60205 --force >/dev/null
-          n=$(gh issue list --label win32-sync --state open --json number --jq '.[0].number // empty')
+          gh label create windows-sync --color B60205 --force >/dev/null
+          n=$(gh issue list --label windows-sync --state open --json number --jq '.[0].number // empty')
           if [ -n "$n" ]; then
             gh issue comment "$n" --body "$body"
           else
-            gh issue create --label win32-sync --title "Nightly sync onto upstream failed" --body "$body"
+            gh issue create --label windows-sync --title "Nightly sync onto upstream failed" --body "$body"
           fi
