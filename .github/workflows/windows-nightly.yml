@@ -1,0 +1,289 @@
+name: 'Windows nightly'
+
+# The tracking track (.claude/docs/fork-maintenance.md in the dev tree):
+# sync the windows branch's stack onto upstream master, build and test both
+# arches and the Unix build, and fast-forward the windows branch only if all
+# pass. On a failure, bisect the upstream range into the run's summary.
+# Every sync adds a copy of the stack to the branch's history, so a passing
+# candidate is promoted only weekly or when upstream has tagged; other
+# nights only test it. Pending fixups wait for the next promotion. A manual
+# run only tests unless its promote input is set. Every run also
+# fast-forwards the fork's master to upstream's.
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Sync and test even if upstream has not moved'
+        type: boolean
+        default: false
+      promote:
+        description: 'Fast-forward the windows branch if the candidate passes'
+        type: boolean
+        default: false
+      bootstrap:
+        description: 'No baseline yet: let this run become the first'
+        type: boolean
+        default: false
+  push:
+    branches: [ci-nightly-dev]
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: windows-nightly-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  # A push to the dev branch tests the workflow on that branch, dry.
+  SOURCE: ${{ github.event_name == 'push' && github.ref_name || 'windows' }}
+  FORCE: ${{ github.event_name == 'push' || inputs.force == true }}
+  PROMOTE: ${{ inputs.promote == true }}
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      changed: ${{ steps.sync.outputs.changed }}
+      stack: ${{ steps.sync.outputs.stack }}
+      old_base: ${{ steps.sync.outputs.old_base }}
+      new_base: ${{ steps.sync.outputs.new_base }}
+      candidate: ${{ steps.sync.outputs.candidate }}
+      promote: ${{ steps.sync.outputs.promote }}
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE }}
+          fetch-depth: 0
+          token: ${{ secrets.PUSH_TOKEN }}
+
+      # Without --force: fails rather than rewrite a diverged master.
+      - name: mirror master
+        if: env.SOURCE == 'windows'
+        run: |
+          git fetch -q https://github.com/tmux/tmux.git master
+          git push origin FETCH_HEAD:refs/heads/master
+
+      - name: sync
+        id: sync
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git remote add upstream https://github.com/tmux/tmux.git
+          git fetch -q --tags upstream master
+          stack=$(git rev-parse HEAD)
+          marker=$(sh win32/stack.sh base)
+          old=$(git rev-parse "$marker^1")
+          new=$(git rev-parse upstream/master)
+          fixups=$(git log --format=%s "$marker..HEAD" | grep -c '^fixup! ' || true)
+          {
+            echo "stack=$stack"
+            echo "old_base=$old"
+            echo "new_base=$new"
+          } >>"$GITHUB_OUTPUT"
+          echo "upstream $old -> $new, $fixups fixups" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$old" = "$new" ] && [ "$fixups" = 0 ] && [ "$FORCE" != true ]; then
+            echo "changed=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "changed=true" >>"$GITHUB_OUTPUT"
+          age=$(( $(date +%s) - $(git log -1 --format=%ct "$marker") ))
+          tags=$(git tag --merged "$new" --no-merged "$old" |
+              grep -E '^[0-9]+\.[0-9]+[a-z]?(-rc[0-9]*)?$' | tr '\n' ' ')
+          promote=false
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            why=
+            [ "$PROMOTE" = true ] && why='manual run'
+          elif [ -n "$tags" ]; then
+            why="upstream tagged $tags"
+          elif [ "$age" -ge 561600 ]; then
+            why="stack $((age / 86400)) days old"
+          else
+            why=
+          fi
+          if [ -n "$why" ]; then
+            promote=true
+            echo "promote if passing: $why" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "test only: stack $((age / 86400)) days old" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "promote=$promote" >>"$GITHUB_OUTPUT"
+          if ! sh win32/stack.sh sync "$new"; then
+            git status | tee -a "$GITHUB_STEP_SUMMARY"
+            git rebase --abort
+            exit 1
+          fi
+          git push -f origin "HEAD:refs/heads/ci/candidate/$SOURCE"
+          echo "candidate=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+
+  test:
+    needs: sync
+    if: needs.sync.outputs.changed == 'true'
+    uses: ./.github/workflows/windows-test.yml
+    with:
+      ref: ${{ needs.sync.outputs.candidate }}
+      baseline: promoted
+      bootstrap: ${{ github.event_name == 'push' || inputs.bootstrap == true }}
+
+  promote:
+    needs: [sync, test]
+    if: >-
+      needs.sync.outputs.promote == 'true' &&
+      github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.sync.outputs.candidate }}
+          fetch-depth: 0
+          token: ${{ secrets.PUSH_TOKEN }}
+
+      # Without --force: fails unless it fast-forwards.
+      - name: fast-forward windows
+        run: git push origin "HEAD:refs/heads/windows"
+
+      - name: results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: results-*
+
+      - name: promoted x64
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: promoted-x64
+          path: results-x64/results.txt
+
+      - name: promoted arm64
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: promoted-arm64
+          path: results-arm64/results.txt
+
+      # The candidate is the windows branch now; a failed run keeps its for debugging.
+      - name: delete candidate
+        run: git push origin --delete "ci/candidate/$SOURCE"
+
+  # A failed run is reported by GitHub's own notifications; this job adds
+  # the first bad upstream commit to the run's summary.
+  bisect:
+    needs: [sync, test]
+    if: failure() && needs.sync.outputs.stack != ''
+    runs-on: windows-2025
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.sync.outputs.stack }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: results
+        if: needs.test.result == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: results-x64
+          path: ${{ runner.temp }}/x64
+
+      - name: gate results
+        if: needs.test.result == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: results-gate
+          path: ${{ runner.temp }}/gate
+
+      - name: failed step
+        id: step
+        run: |
+          x64=$(cygpath -u "$RUNNER_TEMP")/x64
+          regressions=$(cygpath -u "$RUNNER_TEMP")/gate/x64.txt.regressions
+          if [ "${{ needs.sync.result }}" = failure ]; then
+            step=sync
+          else
+            # No stage means the job died before building (setup, or a
+            # lost runner, which uploads nothing): not bisectable.
+            case "$(cat "$x64/stage" 2>/dev/null)" in
+            build) step=build ;;
+            regress|'') step=other ;;
+            *) [ -s "$regressions" ] && step=regress || step=other ;;
+            esac
+          fi
+          scripts=
+          if [ -f "$regressions" ]; then
+            scripts=$(tr '\n' ' ' <"$regressions")
+          fi
+          echo "step=$step" >>"$GITHUB_OUTPUT"
+          echo "scripts=$scripts" >>"$GITHUB_OUTPUT"
+          echo "failed step: $step $scripts" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: setup
+        if: steps.step.outputs.step == 'build' || steps.step.outputs.step == 'regress'
+        uses: ./.github/actions/windows-setup
+        with:
+          arch: x64
+
+      - name: bisect
+        id: bisect
+        if: steps.step.outputs.step != 'other'
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git remote add upstream https://github.com/tmux/tmux.git
+          git fetch -q upstream master
+          rc=0
+          first=$(sh .github/scripts/win32-bisect.sh "${{ needs.sync.outputs.stack }}" \
+              "${{ needs.sync.outputs.old_base }}" "${{ needs.sync.outputs.new_base }}" \
+              "${{ steps.step.outputs.step }}" x64-release ${{ steps.step.outputs.scripts }}) || rc=$?
+          [ "$rc" -eq 0 ] || first=
+          echo "first=$first" >>"$GITHUB_OUTPUT"
+          echo "old_fails=$([ "$rc" -eq 3 ] && echo true)" >>"$GITHUB_OUTPUT"
+          [ -z "$first" ] || git log -1 --format='first bad upstream commit: %h %s' "$first" |
+              tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: summary
+        env:
+          STEP: ${{ steps.step.outputs.step }}
+          SCRIPTS: ${{ steps.step.outputs.scripts }}
+          FIRST: ${{ steps.bisect.outputs.first }}
+          OLD_FAILS: ${{ steps.bisect.outputs.old_fails }}
+          OLD: ${{ needs.sync.outputs.old_base }}
+          NEW: ${{ needs.sync.outputs.new_base }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -n "$FIRST" ]; then
+            first="First bad upstream commit: https://github.com/tmux/tmux/commit/$FIRST ($(git log -1 --format=%s "$FIRST" 2>/dev/null))"
+          elif [ "$OLD_FAILS" = true ]; then
+            first="It fails at the old upstream base too on x64, so not from this range: flaky, a runner image change, or a script the gate did not run before."
+          elif [ "$STEP" = other ]; then
+            first="Not bisected: x64 passed; see the run for the arm64 or Unix job."
+          else
+            first="The failure did not reproduce at the newest upstream commit on x64 (flaky, or arm64 only)."
+          fi
+          body=$(cat <<EOF
+          The nightly sync of the windows branch onto upstream failed at **$STEP**.
+
+          - Upstream range: https://github.com/tmux/tmux/compare/$OLD...$NEW
+          - $first
+          - Regressed scripts: ${SCRIPTS:-none}
+          - Run: $RUN
+
+          Reproduce locally:
+
+              git fetch upstream && git switch windows && git pull
+              win32/stack.sh sync ${FIRST:-$NEW}
+          EOF
+          )
+          printf '%s\n' "$body" >>"$GITHUB_STEP_SUMMARY"
