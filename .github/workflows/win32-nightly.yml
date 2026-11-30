@@ -140,6 +140,10 @@ jobs:
             gh issue close "$n" --comment "Synced onto upstream ${{ needs.sync.outputs.new_base }} in ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}."
           done
 
+      # The candidate is win32 now; a failed run keeps its for debugging.
+      - name: delete candidate
+        run: git push origin --delete "ci/candidate/$SOURCE"
+
   report:
     needs: [sync, test]
     if: failure() && needs.sync.outputs.stack != ''

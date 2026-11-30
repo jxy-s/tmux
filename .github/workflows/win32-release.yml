@@ -197,6 +197,12 @@ jobs:
           name: promoted-${{ needs.plan.outputs.branch }}-arm64
           path: ${{ runner.temp }}/a/results-arm64/results.txt
 
+      # The release branch holds the commit now; a dry run's draft still
+      # needs its candidate, and a failed run keeps its for debugging.
+      - name: delete candidate
+        if: env.DRY != 'true'
+        run: git push origin --delete "ci/candidate/$BRANCH"
+
   report:
     needs: [plan, test, release]
     if: failure()
