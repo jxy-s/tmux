@@ -1,0 +1,227 @@
+name: 'Win32 release'
+
+# The stable track: for an upstream release tag, sync its release branch
+# (release-3.8 carries 3.8, 3.8a, ...) onto the tag, build and test it, and
+# open a draft GitHub release <tag>-win32.<N> for the user to smoke-test and
+# publish. A schedule picks up new upstream tags; a manual run with a tag
+# makes the next N, e.g. after fixups on the release branch.
+
+on:
+  schedule:
+    - cron: '47 7 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Upstream tag (default: the newest release tag)'
+        type: string
+        default: ''
+      dry_run:
+        description: 'Do not push the release branch; name the draft dryrun-...'
+        type: boolean
+        default: false
+  push:
+    branches: [ci-nightly-dev]
+
+permissions:
+  contents: write
+  issues: write
+  actions: read
+
+concurrency:
+  group: win32-release
+  cancel-in-progress: false
+
+env:
+  DRY: ${{ github.event_name == 'push' || inputs.dry_run == true }}
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      tag: ${{ steps.plan.outputs.tag }}
+      branch: ${{ steps.plan.outputs.branch }}
+      name: ${{ steps.plan.outputs.name }}
+      first: ${{ steps.plan.outputs.first }}
+      candidate: ${{ steps.plan.outputs.candidate }}
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref_name || 'win32' }}
+          fetch-depth: 0
+
+      - name: plan
+        id: plan
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git remote add upstream https://github.com/tmux/tmux.git
+          git fetch -q --tags upstream
+          tag=$INPUT_TAG
+          [ -n "$tag" ] || tag=$(git tag -l | grep -E '^[0-9]+\.[0-9]+[a-z]?$' | sort -V | tail -1)
+          git rev-parse -q --verify "refs/tags/$tag^{commit}" >/dev/null ||
+              { echo "no upstream tag $tag"; exit 1; }
+          branch=release-$(echo "$tag" | sed 's/[a-z]*$//')
+          # Drafts count too. Dots in the version are literal.
+          gh release list --limit 200 --json tagName --jq '.[].tagName' >"$RUNNER_TEMP/releases"
+          tag_re=$(echo "$tag" | sed 's/\./[.]/g')
+          base_re=$(echo "${branch#release-}" | sed 's/\./[.]/g')
+          n=$(grep -c -E "^$tag_re-win32[.]" "$RUNNER_TEMP/releases" || true)
+          prior=$(grep -c -E "^$base_re[a-z]*-win32[.]" "$RUNNER_TEMP/releases" || true)
+          {
+            echo "tag=$tag"
+            echo "branch=$branch"
+            echo "name=$tag-win32.$((n + 1))"
+            [ "$prior" -gt 0 ] && echo "first=false" || echo "first=true"
+          } >>"$GITHUB_OUTPUT"
+          echo "tag $tag, branch $branch, $n releases of this tag, $prior of the branch" |
+              tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$n" -gt 0 ]; then
+            echo "build=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "build=true" >>"$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/remotes/origin/$branch" >/dev/null; then
+            git switch -q -C "$branch" "origin/$branch"
+          else
+            # A new release branch starts from win32's stack.
+            git switch -q -c "$branch"
+          fi
+          marker=$(sh win32/stack.sh base)
+          fixups=$(git log --format=%s "$marker..HEAD" | grep -c '^fixup! ' || true)
+          if [ "$(git rev-parse "$marker^1")" != "$(git rev-parse "$tag^{commit}")" ] ||
+              [ "$fixups" != 0 ]; then
+            if ! sh win32/stack.sh sync "$tag"; then
+              git status | tee -a "$GITHUB_STEP_SUMMARY"
+              git rebase --abort
+              echo "conflict syncing $branch onto $tag: resolve by hand" |
+                  tee -a "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+          fi
+          git push -f origin "HEAD:refs/heads/ci/candidate/$branch"
+          echo "candidate=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    uses: ./.github/workflows/win32-test.yml
+    with:
+      ref: ${{ needs.plan.outputs.candidate }}
+      baseline: promoted-${{ needs.plan.outputs.branch }}
+      # The first release of a branch has no baseline; the draft's review
+      # stands in for it.
+      bootstrap: ${{ needs.plan.outputs.first == 'true' }}
+
+  release:
+    needs: [plan, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      BRANCH: ${{ needs.plan.outputs.branch }}
+      CANDIDATE: ${{ needs.plan.outputs.candidate }}
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.candidate }}
+          fetch-depth: 0
+
+      # Without --force: fails unless it fast-forwards (or creates it).
+      - name: release branch
+        if: env.DRY != 'true'
+        run: git push origin "HEAD:refs/heads/$BRANCH"
+
+      - name: artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/a
+
+      - name: draft release
+        run: |
+          name=${{ needs.plan.outputs.name }}
+          [ "$DRY" = true ] && name="dryrun-$name"
+          a=$RUNNER_TEMP/a
+          out=$RUNNER_TEMP/dist
+          mkdir -p "$out"
+          for arch in x64 arm64; do
+            d=tmux-$name-$arch
+            mkdir -p "$out/$d"
+            cp "$a/tmux-$arch/"* "$out/$d/"
+            (cd "$out" && zip -q -r "$d.zip" "$d")
+          done
+          (cd "$out" && sha256sum *.zip >SHA256SUMS)
+          {
+            echo "tmux $TAG built natively for Windows (clang-cl, ConPTY; no Cygwin or MSYS runtime)."
+            echo
+            echo "- Upstream release: https://github.com/tmux/tmux/releases/tag/$TAG"
+            echo "- Windows patch stack: \`$CANDIDATE\` on \`$BRANCH\`"
+            echo
+            echo "Install: unzip the archive for your machine (x64 or arm64) and put"
+            echo "\`tmux.exe\`, \`conpty.dll\` and \`OpenConsole.exe\` together in a directory on PATH."
+            echo
+            for arch in x64 arm64; do
+              echo "Regress ($arch): $(sed -n '3s/^- //p' "$a/results-$arch/summary.md")"
+            done
+            echo
+            echo '```'
+            cat "$out/SHA256SUMS"
+            echo '```'
+            echo
+            echo "<!-- Before publishing: attach from Windows Terminal, conhost and SSH;"
+            echo "keys, mouse, resize, detach and reattach. -->"
+          } >"$out/notes.md"
+          gh release create "$name" --draft --target "$CANDIDATE" \
+              --title "tmux $TAG for Windows ($name)" --notes-file "$out/notes.md" \
+              "$out"/*.zip "$out/SHA256SUMS"
+          echo "draft release $name" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: promoted x64
+        if: env.DRY != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: promoted-${{ needs.plan.outputs.branch }}-x64
+          path: ${{ runner.temp }}/a/results-x64/results.txt
+
+      - name: promoted arm64
+        if: env.DRY != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: promoted-${{ needs.plan.outputs.branch }}-arm64
+          path: ${{ runner.temp }}/a/results-arm64/results.txt
+
+  report:
+    needs: [plan, test, release]
+    if: failure()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: issue
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          BRANCH: ${{ needs.plan.outputs.branch }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PLAN: ${{ needs.plan.result }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          if [ "$PLAN" = failure ]; then
+            what="syncing $BRANCH onto $TAG (a conflict: resolve by hand with win32/stack.sh sync $TAG on $BRANCH)"
+          elif [ "$TEST" = failure ]; then
+            what="building or testing $BRANCH"
+          else
+            what="making the draft release"
+          fi
+          body="The release workflow for upstream $TAG failed at $what. Run: $RUN"
+          if [ "$DRY" = true ]; then
+            echo "$body" >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh label create win32-release --color B60205 --force >/dev/null
+          gh issue create --label win32-release --title "Release of tmux $TAG for Windows failed" --body "$body"
