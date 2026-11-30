@@ -4,6 +4,9 @@ name: 'Windows nightly'
 # sync the windows branch's stack onto upstream master, build and test both
 # arches and the Unix build, and fast-forward the windows branch only if all
 # pass. On a failure, bisect the upstream range into the run's summary.
+# Every sync adds a copy of the stack to the branch's history, so a passing
+# candidate is promoted only weekly, when fixups are pending, when upstream
+# has tagged, or on a manual run; other nights only test it.
 
 on:
   schedule:
@@ -48,6 +51,7 @@ jobs:
       old_base: ${{ steps.sync.outputs.old_base }}
       new_base: ${{ steps.sync.outputs.new_base }}
       candidate: ${{ steps.sync.outputs.candidate }}
+      promote: ${{ steps.sync.outputs.promote }}
     steps:
       - name: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,6 +82,28 @@ jobs:
             exit 0
           fi
           echo "changed=true" >>"$GITHUB_OUTPUT"
+          age=$(( $(date +%s) - $(git log -1 --format=%ct "$marker") ))
+          tags=$(git tag --merged "$new" --no-merged "$old" |
+              grep -E '^[0-9]+\.[0-9]+[a-z]?(-rc[0-9]*)?$' | tr '\n' ' ')
+          promote=false
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            why='manual run'
+          elif [ "$fixups" != 0 ]; then
+            why="$fixups fixups"
+          elif [ -n "$tags" ]; then
+            why="upstream tagged $tags"
+          elif [ "$age" -ge 561600 ]; then
+            why="stack $((age / 86400)) days old"
+          else
+            why=
+          fi
+          if [ -n "$why" ]; then
+            promote=true
+            echo "promote if passing: $why" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "test only: stack $((age / 86400)) days old" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "promote=$promote" >>"$GITHUB_OUTPUT"
           if ! sh win32/stack.sh sync "$new"; then
             git status | tee -a "$GITHUB_STEP_SUMMARY"
             git rebase --abort
@@ -98,7 +124,7 @@ jobs:
   promote:
     needs: [sync, test]
     if: >-
-      needs.sync.outputs.changed == 'true' &&
+      needs.sync.outputs.promote == 'true' &&
       github.event_name != 'push' && inputs.dry_run != true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
