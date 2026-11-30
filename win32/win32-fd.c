@@ -408,24 +408,40 @@ ioctl(int fd, unsigned long request, ...)
 	return (-1);
 }
 
+/* A CRT fd can only be polled for input, through its bridge. */
 int
 poll(struct pollfd *fds, nfds_t nfds, int timeout)
 {
-	nfds_t	i;
-	int	n;
+	struct pollfd	*pfds;
+	nfds_t		 i;
+	int		 n, fd;
 
+	pfds = xcalloc(nfds + 1, sizeof *pfds);
 	for (i = 0; i < nfds; i++) {
-		if (fds[i].fd != INVALID_SOCKET &&
-		    !win32_fd_is_socket((int)fds[i].fd)) {
+		pfds[i] = fds[i];
+		if (fds[i].fd == INVALID_SOCKET ||
+		    win32_fd_is_socket((int)fds[i].fd))
+			continue;
+		if (fds[i].events & ~POLLIN) {
+			free(pfds);
 			errno = ENOTSOCK;
 			return (-1);
 		}
+		if ((fd = win32_bridge_input((int)fds[i].fd)) == -1) {
+			free(pfds);
+			return (-1);
+		}
+		pfds[i].fd = (SOCKET)fd;
 	}
-	n = WSAPoll(fds, (ULONG)nfds, timeout);
+	n = WSAPoll(pfds, (ULONG)nfds, timeout);
 	if (n == SOCKET_ERROR) {
 		win32_set_errno_wsa();
+		free(pfds);
 		return (-1);
 	}
+	for (i = 0; i < nfds; i++)
+		fds[i].revents = pfds[i].revents;
+	free(pfds);
 	return (n);
 }
 
