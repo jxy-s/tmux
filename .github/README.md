@@ -14,9 +14,6 @@ issues belong here, not in tmux/tmux.
    together in one directory.
 3. Put that directory on `PATH` and check with `tmux -V`.
 
-If another `tmux.exe` comes first on `PATH` (psmux installs one in
-`%USERPROFILE%\.local\bin`), reorder `PATH` or remove it.
-
 Requirements: Windows 10 (1809 or later) or Windows 11. Panes run `$SHELL`
 when it is set, otherwise PowerShell 7, Windows PowerShell or `cmd.exe`, the
 first one found.
@@ -24,9 +21,9 @@ first one found.
 ## Releases and branches
 
 - Releases are named after the upstream release they build:
-  `3.8-win32.1` is upstream 3.8 with the first build of the Windows port.
+  `3.8-windows.1` is upstream 3.8 with the first build of the Windows port.
 - `release-3.8` and the like hold the source of each release line.
-- `win32` is the development branch. It follows upstream's master nightly
+- `windows` is the development branch. It follows upstream's master nightly
   and is tested on every update, but it is not a release.
 
 ## Building from source
