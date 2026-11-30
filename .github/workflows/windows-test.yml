@@ -1,0 +1,181 @@
+name: 'Windows test'
+
+# Build and test one commit for the nightly and release workflows: both
+# Windows arches (build, full regress through win32-gate.py against a
+# baseline) and the Unix build. Uploads results-<arch> (stage, regress
+# output, results.txt, logs) and tmux-<arch> (the binaries).
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Commit to test'
+        type: string
+        required: true
+      baseline:
+        description: 'Artifact name prefix of the baseline results'
+        type: string
+        required: true
+      bootstrap:
+        description: 'Let a missing baseline pass'
+        type: boolean
+        default: false
+
+jobs:
+  windows:
+    name: windows-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+          - arch: arm64
+            runner: windows-11-arm
+    defaults:
+      run:
+        shell: bash
+    env:
+      PRESET: ${{ matrix.arch }}-release
+      WIN32_GATE_BOOTSTRAP: ${{ inputs.bootstrap && '1' || '0' }}
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      # The setup action comes from this workflow's own commit: the commit
+      # under test (a release branch) may carry older CI files.
+      - name: ci files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .ci
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - name: setup
+        uses: ./.ci/.github/actions/windows-setup
+        with:
+          arch: ${{ matrix.arch }}
+
+      - name: build
+        run: |
+          OUT=$(cygpath -u "$RUNNER_TEMP")/out
+          echo "OUT=$OUT" >>"$GITHUB_ENV"
+          mkdir -p "$OUT"
+          echo build >"$OUT/stage"
+          cmake --preset "$PRESET"
+          cmake --build --preset "$PRESET"
+          echo regress >"$OUT/stage"
+
+      - name: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ inputs.baseline }}-${{ matrix.arch }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$NAME&per_page=1" \
+              --jq '[.artifacts[] | select(.expired | not)][0].id // empty')
+          mkdir -p "$RUNNER_TEMP/baseline"
+          if [ -n "$id" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" >"$RUNNER_TEMP/baseline.zip"
+            unzip -o -q "$RUNNER_TEMP/baseline.zip" -d "$RUNNER_TEMP/baseline"
+          fi
+          echo "baseline $NAME: ${id:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: regress
+        run: |
+          run=$(cygpath -u "$RUNNER_TEMP")/run
+          mkdir -p "$run"
+          for f in tmux.exe conpty.dll OpenConsole.exe run-job.exe exec-native.exe; do
+            cp "build/$PRESET/$f" "$run/"
+          done
+          scripts=$(python regress/win32-gate.py list regress/win32-skips.txt | tr -d '\r')
+          start=$(date +%s)
+          sh regress/win32-run.sh "$run/tmux.exe" $scripts >"$OUT/regress.out" 2>&1 || true
+          echo "regress wall time: $(( $(date +%s) - start ))s" >>"$GITHUB_STEP_SUMMARY"
+          set +e
+          # A regression must fail three runs alone (the runner's rerun and
+          # two more): the hosted runners are slow enough that timing-bound
+          # scripts fail now and then. The gate keeps each script's last line.
+          for pass in 1 2 3; do
+            python regress/win32-gate.py check "$OUT/regress.out" regress/win32-skips.txt \
+                "$OUT/results.txt" "$RUNNER_TEMP/baseline/results.txt" >"$OUT/summary.md"
+            rc=$?
+            regressed=$(tr -d '\r' <"$OUT/results.txt.regressions")
+            [ "$rc" -ne 0 ] && [ -n "$regressed" ] && [ "$pass" -lt 3 ] || break
+            echo "rerunning alone: $regressed" | tee -a "$GITHUB_STEP_SUMMARY"
+            WIN32_RUN_JOBS=1 sh regress/win32-run.sh "$run/tmux.exe" $regressed \
+                >>"$OUT/regress.out" 2>&1
+          done
+          set -e
+          cat "$OUT/summary.md" >>"$GITHUB_STEP_SUMMARY"
+          echo done >"$OUT/stage"
+          exit $rc
+
+      - name: logs
+        if: always()
+        run: |
+          OUT=$(cygpath -u "$RUNNER_TEMP")/out
+          mkdir -p "$OUT/logs"
+          cp /tmp/win32-run-*.log "$OUT/logs/" 2>/dev/null || true
+
+      - name: upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out
+
+      # tmux.exe links libevent, TRE and utf8proc statically and ships
+      # Microsoft's ConPTY; their licenses travel with the binaries.
+      - name: notices
+        run: |
+          d=build/$PRESET
+          {
+            echo "tmux for Windows includes the following third-party software."
+            for pair in "ConPTY (conpty.dll, OpenConsole.exe)|win32/conpty-LICENSE.txt" \
+                "libevent|$d/_deps/libevent-src/LICENSE" \
+                "TRE|$d/_deps/tre-src/LICENSE" \
+                "utf8proc|$d/_deps/utf8proc-src/LICENSE.md"; do
+              printf '\n==== %s ====\n\n' "${pair%%|*}"
+              cat "${pair#*|}"
+            done
+          } >"$d/THIRD-PARTY-NOTICES.txt"
+          cp COPYING "$d/"
+
+      - name: upload binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tmux-${{ matrix.arch }}
+          path: |
+            build/${{ matrix.arch }}-release/tmux.exe
+            build/${{ matrix.arch }}-release/conpty.dll
+            build/${{ matrix.arch }}-release/OpenConsole.exe
+            build/${{ matrix.arch }}-release/COPYING
+            build/${{ matrix.arch }}-release/THIRD-PARTY-NOTICES.txt
+
+  unix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake bison build-essential \
+              libevent-dev libncurses-dev pkg-config
+
+      - name: build
+        run: |
+          sh autogen.sh
+          ./configure
+          make -j"$(nproc)"
