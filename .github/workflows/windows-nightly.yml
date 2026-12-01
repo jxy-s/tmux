@@ -5,8 +5,9 @@ name: 'Windows nightly'
 # arches and the Unix build, and fast-forward the windows branch only if all
 # pass. On a failure, bisect the upstream range into the run's summary.
 # Every sync adds a copy of the stack to the branch's history, so a passing
-# candidate is promoted only weekly, when fixups are pending, when upstream
-# has tagged, or on a manual run; other nights only test it.
+# candidate is promoted only weekly or when upstream has tagged; other
+# nights only test it. Pending fixups wait for the next promotion. A manual
+# run only tests unless its promote input is set.
 
 on:
   schedule:
@@ -17,8 +18,8 @@ on:
         description: 'Sync and test even if upstream has not moved'
         type: boolean
         default: false
-      dry_run:
-        description: 'Do not move the windows branch'
+      promote:
+        description: 'Fast-forward the windows branch if the candidate passes'
         type: boolean
         default: false
       bootstrap:
@@ -40,6 +41,7 @@ env:
   # A push to the dev branch tests the workflow on that branch, dry.
   SOURCE: ${{ github.event_name == 'push' && github.ref_name || 'windows' }}
   FORCE: ${{ github.event_name == 'push' || inputs.force == true }}
+  PROMOTE: ${{ inputs.promote == true }}
 
 jobs:
   sync:
@@ -87,9 +89,8 @@ jobs:
               grep -E '^[0-9]+\.[0-9]+[a-z]?(-rc[0-9]*)?$' | tr '\n' ' ')
           promote=false
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            why='manual run'
-          elif [ "$fixups" != 0 ]; then
-            why="$fixups fixups"
+            why=
+            [ "$PROMOTE" = true ] && why='manual run'
           elif [ -n "$tags" ]; then
             why="upstream tagged $tags"
           elif [ "$age" -ge 561600 ]; then
@@ -125,7 +126,7 @@ jobs:
     needs: [sync, test]
     if: >-
       needs.sync.outputs.promote == 'true' &&
-      github.event_name != 'push' && inputs.dry_run != true
+      github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
