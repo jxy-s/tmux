@@ -23,8 +23,15 @@ first one found.
 - Releases are named after the upstream release they build:
   `3.8-windows.1` is upstream 3.8 with the first build of the Windows port.
 - `release-3.8` and the like hold the source of each release line.
-- `windows` is the development branch. It follows upstream's master nightly
-  and is tested on every update, but it is not a release.
+- `windows` is the development branch. It is tested against upstream's
+  master nightly and moves onto it weekly, or sooner when upstream tags a
+  release; it is not a release.
+- The Windows changes are a stack of patches kept on top of upstream by
+  merging-rebase, as Git for Windows does: each update rebases the stack
+  onto the new upstream above a merge of the old branch, so the branches
+  only fast-forward and never need a force-pull. History keeps every
+  earlier copy of the stack; the current patches are
+  `$(win32/stack.sh base)..windows`, not `upstream/master..windows`.
 
 ## Building from source
 
