@@ -193,13 +193,18 @@ jobs:
           if [ "${{ needs.sync.result }}" = failure ]; then
             step=sync
           else
+            # No stage means the job died before building (setup, or a
+            # lost runner, which uploads nothing): not bisectable.
             case "$(cat "$x64/stage" 2>/dev/null)" in
-            build|'') step=build ;;
-            regress) step=other ;;
+            build) step=build ;;
+            regress|'') step=other ;;
             *) [ -s "$x64/results.txt.regressions" ] && step=regress || step=other ;;
             esac
           fi
-          scripts=$(cat "$x64/results.txt.regressions" 2>/dev/null | tr '\n' ' ')
+          scripts=
+          if [ -f "$x64/results.txt.regressions" ]; then
+            scripts=$(tr '\n' ' ' <"$x64/results.txt.regressions")
+          fi
           echo "step=$step" >>"$GITHUB_OUTPUT"
           echo "scripts=$scripts" >>"$GITHUB_OUTPUT"
           echo "failed step: $step $scripts" | tee -a "$GITHUB_STEP_SUMMARY"
