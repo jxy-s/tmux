@@ -2,8 +2,10 @@ name: 'Windows test'
 
 # Build and test one commit for the nightly and release workflows: both
 # Windows arches (build, full regress through win32-gate.py against a
-# baseline) and the Unix build. Uploads results-<arch> (stage, regress
-# output, results.txt, logs) and tmux-<arch> (the binaries).
+# baseline) and Unix (build and full regress against the upstream commit
+# the stack sits on). Uploads results-<arch> and results-unix (regress
+# output, results.txt, logs; Windows adds stage) and tmux-<arch> (the
+# binaries).
 
 on:
   workflow_call:
@@ -158,24 +160,83 @@ jobs:
             build/${{ matrix.arch }}-release/COPYING
             build/${{ matrix.arch }}-release/THIRD-PARTY-NOTICES.txt
 
+  # The upstream commit the stack sits on runs the same scripts as the
+  # candidate: a script that passes there and fails with the stack is a
+  # regression. No stored baseline, so nothing to bootstrap.
   unix:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - name: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
+          fetch-depth: 0
           persist-credentials: false
 
+      - name: ci files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .ci
+          sparse-checkout: .github
+          persist-credentials: false
+
+      # Upstream's own regress workflow: its dependencies and configure.
       - name: dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y autoconf automake bison build-essential \
-              libevent-dev libncurses-dev pkg-config
+              libevent-dev libncurses-dev libpng-dev libutf8proc-dev \
+              pkg-config zlib1g-dev
 
       - name: build
         run: |
-          sh autogen.sh
-          ./configure
-          make -j"$(nproc)"
+          OUT=$RUNNER_TEMP/out
+          UP=$RUNNER_TEMP/upstream
+          echo "OUT=$OUT" >>"$GITHUB_ENV"
+          echo "UP=$UP" >>"$GITHUB_ENV"
+          mkdir -p "$OUT"
+          base=$(git rev-parse "$(sh win32/stack.sh base)^1")
+          echo "upstream base: $base" | tee -a "$GITHUB_STEP_SUMMARY"
+          git worktree add -q --detach "$UP" "$base"
+          for tree in . "$UP"; do
+            (cd "$tree" &&
+                sh autogen.sh &&
+                ./configure --enable-images --disable-debug --enable-utf8proc --enable-asan &&
+                make -j"$(nproc)")
+          done
+
+      - name: regress
+        run: |
+          run=.ci/.github/scripts/unix-regress.sh
+          start=$(date +%s)
+          # Both at once: the scripts mostly wait, so the CPUs keep up.
+          LOGS=$OUT/logs-upstream sh "$run" "$UP" >"$OUT/upstream.out" &
+          LOGS=$OUT/logs sh "$run" . >"$OUT/regress.out"
+          wait
+          python3 regress/win32-gate.py check "$OUT/upstream.out" /dev/null \
+              "$OUT/upstream.txt" >/dev/null
+          echo "regress wall time: $(( $(date +%s) - start ))s" >>"$GITHUB_STEP_SUMMARY"
+          set +e
+          # As on Windows: a regression must fail three runs alone.
+          for pass in 1 2 3; do
+            python3 regress/win32-gate.py check "$OUT/regress.out" /dev/null \
+                "$OUT/results.txt" "$OUT/upstream.txt" >"$OUT/summary.md"
+            rc=$?
+            regressed=$(cat "$OUT/results.txt.regressions")
+            [ "$rc" -ne 0 ] && [ -n "$regressed" ] && [ "$pass" -lt 3 ] || break
+            echo "rerunning alone: $regressed" | tee -a "$GITHUB_STEP_SUMMARY"
+            LOGS=$OUT/logs UNIX_RUN_JOBS=1 sh "$run" . $regressed >>"$OUT/regress.out"
+          done
+          set -e
+          sed 's/^## Regress$/## Regress (Unix, against upstream)/' "$OUT/summary.md" \
+              >>"$GITHUB_STEP_SUMMARY"
+          exit $rc
+
+      - name: upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-unix
+          path: ${{ runner.temp }}/out
