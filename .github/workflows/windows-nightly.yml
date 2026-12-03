@@ -60,6 +60,7 @@ jobs:
         with:
           ref: ${{ env.SOURCE }}
           fetch-depth: 0
+          token: ${{ secrets.PUSH_TOKEN }}
 
       - name: sync
         id: sync
@@ -135,6 +136,7 @@ jobs:
         with:
           ref: ${{ needs.sync.outputs.candidate }}
           fetch-depth: 0
+          token: ${{ secrets.PUSH_TOKEN }}
 
       # Without --force: fails unless it fast-forwards.
       - name: fast-forward windows

@@ -52,6 +52,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'push' && github.ref_name || 'windows' }}
           fetch-depth: 0
+          token: ${{ secrets.PUSH_TOKEN }}
 
       - name: plan
         id: plan
@@ -132,6 +133,7 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.candidate }}
           fetch-depth: 0
+          token: ${{ secrets.PUSH_TOKEN }}
 
       # Without --force: fails unless it fast-forwards (or creates it).
       - name: release branch
