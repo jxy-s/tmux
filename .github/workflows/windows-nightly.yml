@@ -7,7 +7,8 @@ name: 'Windows nightly'
 # Every sync adds a copy of the stack to the branch's history, so a passing
 # candidate is promoted only weekly or when upstream has tagged; other
 # nights only test it. Pending fixups wait for the next promotion. A manual
-# run only tests unless its promote input is set.
+# run only tests unless its promote input is set. Every run also
+# fast-forwards the fork's master to upstream's.
 
 on:
   schedule:
@@ -61,6 +62,13 @@ jobs:
           ref: ${{ env.SOURCE }}
           fetch-depth: 0
           token: ${{ secrets.PUSH_TOKEN }}
+
+      # Without --force: fails rather than rewrite a diverged master.
+      - name: mirror master
+        if: env.SOURCE == 'windows'
+        run: |
+          git fetch -q https://github.com/tmux/tmux.git master
+          git push origin FETCH_HEAD:refs/heads/master
 
       - name: sync
         id: sync
