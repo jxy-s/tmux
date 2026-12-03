@@ -17,18 +17,24 @@ log=${RUNNER_TEMP:-/tmp}/bisect.log
 run=${RUNNER_TEMP:-/tmp}/bisect-run
 : >"$log"
 
-# 0 if the stack synced onto $1 passes the step, else 1.
+# 0 if the stack synced onto $1 passes the step (the scripts that follow),
+# else 1.
 probe()
 {
-	echo "probe $1" >>"$log"
+	commit=$1
+	shift
+	echo "probe $commit" >>"$log"
 	git checkout -q -f --detach "$stack" || exit 2
-	if ! sh win32/stack.sh sync "$1" >>"$log" 2>&1; then
+	if ! sh win32/stack.sh sync "$commit" >>"$log" 2>&1; then
 		git rebase --abort >/dev/null 2>&1
 		return 1
 	fi
 	[ "$step" = sync ] && return 0
 	cmake --build --preset "$preset" >>"$log" 2>&1 || return 1
 	[ "$step" = build ] && return 0
+	# A script that the commit does not have yet passes there.
+	set -- $(for s; do [ -f "regress/$s" ] && echo "$s"; done)
+	[ $# -eq 0 ] && return 0
 	mkdir -p "$run"
 	for f in tmux.exe conpty.dll OpenConsole.exe run-job.exe exec-native.exe; do
 		cp "build/$preset/$f" "$run/" || return 1

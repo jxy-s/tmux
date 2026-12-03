@@ -3,15 +3,16 @@
 python win32-gate.py list <skips>
     Print the scripts to run: every regress/*.sh except win32-*.sh and the
     verified skips.
-python win32-gate.py check <run-output> <skips> <results> [<baseline>]
+python win32-gate.py check <run-output> <skips> <results> [<baseline> [<upstream>]]
     Write <results>, one "script: status" line per script, and the scripts
     that regressed to <results>.regressions; print a Markdown summary; and
     exit 1 if a script fails that did not fail in <baseline>
-    (the results of the last promoted run). A missing baseline counts as
-    one where everything passed, unless WIN32_GATE_BOOTSTRAP=1 asks for
-    this run to become the first baseline. A script's last line wins (a
-    rerun alone), and exit 101 is the image scripts' skip for a server
-    without images.
+    (the results of the last promoted run) nor in <upstream> (the upstream
+    commit's results from the same run, on Unix; it must exist). A missing
+    baseline counts as one where everything passed, unless
+    WIN32_GATE_BOOTSTRAP=1 asks for this run to become the first baseline.
+    A script's last line wins (a rerun alone), and exit 101 is the image
+    scripts' skip for a server without images.
 """
 import os
 import re
@@ -50,10 +51,11 @@ def run_results(path):
     return results
 
 
-def check(out, skipfile, resultfile, basefile):
+def check(out, skipfile, resultfile, basefile, upfile):
     skips = read_status(skipfile)
     results = run_results(out)
     baseline = read_status(basefile) if basefile else None
+    upstream = read_status(upfile) if upfile else {}
     status = {}
     for s in scripts():
         if s in skips:
@@ -69,7 +71,10 @@ def check(out, skipfile, resultfile, basefile):
         regressed = []
     else:
         regressed = [s for s in failed
-                     if not baseline.get(s, '').startswith('fail')]
+                     if not baseline.get(s, '').startswith('fail') and
+                     not upstream.get(s, '').startswith('fail')]
+    also_upstream = sorted(s for s in failed
+                           if upstream.get(s, '').startswith('fail'))
     with open(resultfile + '.regressions', 'w', encoding='utf-8',
               newline='\n') as f:
         f.write(''.join(s + '\n' for s in regressed))
@@ -87,6 +92,7 @@ def check(out, skipfile, resultfile, basefile):
         print('- no baseline: this run becomes the baseline')
     print('- regressions: %d' % len(regressed))
     for title, names in (('Regressions', regressed), ('Failing', failed),
+                         ('Failing upstream too', also_upstream),
                          ('Fixed since the baseline', fixed)):
         if names:
             print('\n### %s\n' % title)
@@ -102,14 +108,15 @@ def main():
         skips = read_status(sys.argv[2])
         print('\n'.join(s for s in scripts() if s not in skips))
         return 0
-    if len(sys.argv) in (5, 6) and sys.argv[1] == 'check':
-        base = sys.argv[5] if len(sys.argv) == 6 else None
+    if len(sys.argv) in (5, 6, 7) and sys.argv[1] == 'check':
+        base = sys.argv[5] if len(sys.argv) >= 6 else None
+        up = sys.argv[6] if len(sys.argv) == 7 else None
         if base is not None and not os.path.exists(base):
             if os.environ.get('WIN32_GATE_BOOTSTRAP') == '1':
                 base = None
             else:
                 base = os.devnull
-        return check(sys.argv[2], sys.argv[3], sys.argv[4], base)
+        return check(sys.argv[2], sys.argv[3], sys.argv[4], base, up)
     print(__doc__, file=sys.stderr)
     return 2
 

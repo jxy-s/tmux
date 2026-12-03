@@ -1,10 +1,12 @@
 name: 'Windows test'
 
 # Build and test one commit for the nightly and release workflows: both
-# Windows arches (build, full regress through win32-gate.py against a
-# baseline) and Unix (build and full regress against the upstream commit
-# the stack sits on). Uploads results-<arch> and results-unix (regress
-# output, results.txt, logs; Windows adds stage) and tmux-<arch> (the
+# Windows arches (build, full regress) and Unix (build and full regress
+# against the upstream commit the stack sits on), then gate the Windows
+# results through win32-gate.py against a baseline and upstream's Unix
+# failures. Uploads results-<arch> and results-unix (regress output,
+# results.txt, logs; Windows adds stage and baseline.txt), results-gate
+# (<arch>.txt, its .regressions, <arch>.md) and tmux-<arch> (the
 # binaries).
 
 on:
@@ -103,6 +105,7 @@ jobs:
           # A regression must fail three runs alone (the runner's rerun and
           # two more): the hosted runners are slow enough that timing-bound
           # scripts fail now and then. The gate keeps each script's last line.
+          # The gate job judges the result, against upstream's failures too.
           for pass in 1 2 3; do
             python regress/win32-gate.py check "$OUT/regress.out" regress/win32-skips.txt \
                 "$OUT/results.txt" "$RUNNER_TEMP/baseline/results.txt" >"$OUT/summary.md"
@@ -114,9 +117,10 @@ jobs:
                 >>"$OUT/regress.out" 2>&1
           done
           set -e
-          cat "$OUT/summary.md" >>"$GITHUB_STEP_SUMMARY"
+          if [ -f "$RUNNER_TEMP/baseline/results.txt" ]; then
+            cp "$RUNNER_TEMP/baseline/results.txt" "$OUT/baseline.txt"
+          fi
           echo done >"$OUT/stage"
-          exit $rc
 
       - name: logs
         if: always()
@@ -240,3 +244,61 @@ jobs:
         with:
           name: results-unix
           path: ${{ runner.temp }}/out
+
+  # A Windows script regresses if it fails and failed neither in the
+  # baseline nor upstream on Unix in this run: upstream lands tests ahead
+  # of their fixes. Without Unix results, the baseline alone judges.
+  gate:
+    needs: [windows, unix]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      WIN32_GATE_BOOTSTRAP: ${{ inputs.bootstrap && '1' || '0' }}
+      WINDOWS: ${{ needs.windows.result }}
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          sparse-checkout: regress
+          persist-credentials: false
+
+      - name: results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: results-*
+          path: ${{ runner.temp }}/r
+
+      - name: gate
+        run: |
+          r=$RUNNER_TEMP/r
+          out=$RUNNER_TEMP/gate
+          mkdir -p "$out"
+          up=$r/results-unix/upstream.txt
+          if [ ! -f "$up" ]; then
+            echo "no upstream results: the baseline alone judges" | tee -a "$GITHUB_STEP_SUMMARY"
+            up=
+          fi
+          rc=0
+          for arch in x64 arm64; do
+            a=$r/results-$arch
+            if [ "$(cat "$a/stage" 2>/dev/null)" != done ]; then
+              echo "windows-$arch did not finish its regress run" | tee -a "$GITHUB_STEP_SUMMARY"
+              rc=1
+              continue
+            fi
+            python3 regress/win32-gate.py check "$a/regress.out" regress/win32-skips.txt \
+                "$out/$arch.txt" "$a/baseline.txt" $up >"$out/$arch.md" || rc=1
+            sed "s/^## Regress\$/## Regress (windows-$arch)/" "$out/$arch.md" \
+                >>"$GITHUB_STEP_SUMMARY"
+          done
+          [ "$WINDOWS" = success ] || rc=1
+          exit $rc
+
+      - name: upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-gate
+          path: ${{ runner.temp }}/gate
