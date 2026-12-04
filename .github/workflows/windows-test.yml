@@ -51,14 +51,17 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
-      # The setup action comes from this workflow's own commit: the commit
-      # under test (a release branch) may carry older CI files.
+      # The setup action and win32-gate.py come from this workflow's own
+      # commit: the commit under test (a release branch) may carry older CI
+      # files, and the gate's arguments follow this workflow.
       - name: ci files
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           path: .ci
-          sparse-checkout: .github
+          sparse-checkout: |
+            .github
+            regress
           persist-credentials: false
 
       - name: setup
@@ -97,7 +100,7 @@ jobs:
           for f in tmux.exe conpty.dll OpenConsole.exe run-job.exe exec-native.exe; do
             cp "build/$PRESET/$f" "$run/"
           done
-          scripts=$(python regress/win32-gate.py list regress/win32-skips.txt | tr -d '\r')
+          scripts=$(python .ci/regress/win32-gate.py list regress/win32-skips.txt | tr -d '\r')
           start=$(date +%s)
           sh regress/win32-run.sh "$run/tmux.exe" $scripts >"$OUT/regress.out" 2>&1 || true
           echo "regress wall time: $(( $(date +%s) - start ))s" >>"$GITHUB_STEP_SUMMARY"
@@ -107,7 +110,7 @@ jobs:
           # scripts fail now and then. The gate keeps each script's last line.
           # The gate job judges the result, against upstream's failures too.
           for pass in 1 2 3; do
-            python regress/win32-gate.py check "$OUT/regress.out" regress/win32-skips.txt \
+            python .ci/regress/win32-gate.py check "$OUT/regress.out" regress/win32-skips.txt \
                 "$OUT/results.txt" "$RUNNER_TEMP/baseline/results.txt" >"$OUT/summary.md"
             rc=$?
             regressed=$(tr -d '\r' <"$OUT/results.txt.regressions")
@@ -183,7 +186,9 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           path: .ci
-          sparse-checkout: .github
+          sparse-checkout: |
+            .github
+            regress
           persist-credentials: false
 
       # Upstream's own regress workflow: its dependencies and configure.
@@ -219,13 +224,13 @@ jobs:
           LOGS=$OUT/logs-upstream sh "$run" "$UP" >"$OUT/upstream.out" &
           LOGS=$OUT/logs sh "$run" . >"$OUT/regress.out"
           wait
-          python3 regress/win32-gate.py check "$OUT/upstream.out" /dev/null \
+          python3 .ci/regress/win32-gate.py check "$OUT/upstream.out" /dev/null \
               "$OUT/upstream.txt" >/dev/null
           echo "regress wall time: $(( $(date +%s) - start ))s" >>"$GITHUB_STEP_SUMMARY"
           set +e
           # As on Windows: a regression must fail three runs alone.
           for pass in 1 2 3; do
-            python3 regress/win32-gate.py check "$OUT/regress.out" /dev/null \
+            python3 .ci/regress/win32-gate.py check "$OUT/regress.out" /dev/null \
                 "$OUT/results.txt" "$OUT/upstream.txt" >"$OUT/summary.md"
             rc=$?
             regressed=$(cat "$OUT/results.txt.regressions")
@@ -264,6 +269,14 @@ jobs:
           sparse-checkout: regress
           persist-credentials: false
 
+      - name: ci files
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .ci
+          sparse-checkout: regress
+          persist-credentials: false
+
       - name: results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -288,7 +301,7 @@ jobs:
               rc=1
               continue
             fi
-            python3 regress/win32-gate.py check "$a/regress.out" regress/win32-skips.txt \
+            python3 .ci/regress/win32-gate.py check "$a/regress.out" regress/win32-skips.txt \
                 "$out/$arch.txt" "$a/baseline.txt" $up >"$out/$arch.md" || rc=1
             sed "s/^## Regress\$/## Regress (windows-$arch)/" "$out/$arch.md" \
                 >>"$GITHUB_STEP_SUMMARY"
