@@ -28,6 +28,7 @@ new-session-environment.sh: skip (harness: under env -i the MSYS conversion excl
 redraw-damage-blocked-client.sh: skip (no Windows mechanism: job-control signals; it stops the outer server with kill -STOP to create terminal backpressure. Without that the redraw checks pass)
 control-client-run-shell-exit.sh: skip (no Windows mechanism: job-control signals; its last case stops a control client with kill -STOP. Without that case it passes, the FIFO control client included)
 respawn-pane-control-lag.sh: skip (harness: checks the server with kill -0 on #{pid}, a Windows pid; neither bash's kill nor kill -W can probe one. With the server's own #{pid} answer as the liveness check it passes: the server survives)
+confirm-before-lost-client.sh: skip (harness: loses the client with bash's kill -HUP on #{client_pid}, a Windows pid, which bash's kill cannot address. With /usr/bin/kill -W, which ends the client as the port's kill(2) would, the script passes)
 session-ops.sh: skip (no Windows mechanism: UTF-16 command lines replace a non-UTF-8 argument byte (new-session -s / rename-session a\377b) before tmux sees it)
 buffers.sh: skip (harness: save-buffer to a Cygwin FIFO by path; native tmux.exe cannot open a Cygwin FIFO by name, so its write-error case cannot happen. Without that block it passes)
 tty-keys-winsize.sh: skip (not built: images; the script exits 101 when #{image_support} is 0)
