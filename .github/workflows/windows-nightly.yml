@@ -243,10 +243,13 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git remote add upstream https://github.com/tmux/tmux.git
           git fetch -q upstream master
+          rc=0
           first=$(sh .github/scripts/win32-bisect.sh "${{ needs.sync.outputs.stack }}" \
               "${{ needs.sync.outputs.old_base }}" "${{ needs.sync.outputs.new_base }}" \
-              "${{ steps.step.outputs.step }}" x64-release ${{ steps.step.outputs.scripts }}) || first=
+              "${{ steps.step.outputs.step }}" x64-release ${{ steps.step.outputs.scripts }}) || rc=$?
+          [ "$rc" -eq 0 ] || first=
           echo "first=$first" >>"$GITHUB_OUTPUT"
+          echo "old_fails=$([ "$rc" -eq 3 ] && echo true)" >>"$GITHUB_OUTPUT"
           [ -z "$first" ] || git log -1 --format='first bad upstream commit: %h %s' "$first" |
               tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -255,12 +258,15 @@ jobs:
           STEP: ${{ steps.step.outputs.step }}
           SCRIPTS: ${{ steps.step.outputs.scripts }}
           FIRST: ${{ steps.bisect.outputs.first }}
+          OLD_FAILS: ${{ steps.bisect.outputs.old_fails }}
           OLD: ${{ needs.sync.outputs.old_base }}
           NEW: ${{ needs.sync.outputs.new_base }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ -n "$FIRST" ]; then
             first="First bad upstream commit: https://github.com/tmux/tmux/commit/$FIRST ($(git log -1 --format=%s "$FIRST" 2>/dev/null))"
+          elif [ "$OLD_FAILS" = true ]; then
+            first="It fails at the old upstream base too on x64, so not from this range: flaky, a runner image change, or a script the gate did not run before."
           elif [ "$STEP" = other ]; then
             first="Not bisected: x64 passed; see the run for the arm64 or Unix job."
           else

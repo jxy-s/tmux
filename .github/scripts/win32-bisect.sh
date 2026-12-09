@@ -7,7 +7,8 @@
 # (first parent only), <step> what failed: sync (the rebase), build, or
 # regress (then the scripts that regressed). Each probe syncs <stack> onto
 # the commit and repeats the step. Prints the first bad commit, or nothing
-# if <bad> itself passes (the failure did not reproduce).
+# if <bad> itself passes (the failure did not reproduce). Exits 3, printing
+# nothing, if <good> fails too: the failure is not from this range.
 
 [ $# -ge 5 ] || { echo "usage: $0 stack good bad step preset [script ...]" >&2; exit 2; }
 stack=$1 good=$2 bad=$3 step=$4 preset=$5
@@ -51,6 +52,10 @@ if [ "$step" != sync ]; then
 	cmake --preset "$preset" >>"$log" 2>&1 || exit 2
 fi
 probe "$bad" "$@" && exit 0
+if [ "$step" != sync ] && ! probe "$good" "$@"; then
+	echo "fails at $good too" >>"$log"
+	exit 3
+fi
 
 set -- $(git rev-list --first-parent --reverse "$good..$bad") "$@"
 n=$(git rev-list --first-parent --count "$good..$bad")
