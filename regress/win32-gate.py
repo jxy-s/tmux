@@ -2,7 +2,8 @@
 
 python win32-gate.py list <skips>
     Print the scripts to run: every regress/*.sh except win32-*.sh and the
-    verified skips.
+    verified skips. regress/ is the current directory's, the tree under
+    test, not this file's: CI runs the gate from a separate checkout.
 python win32-gate.py check <run-output> <skips> <results> [<baseline> [<upstream>]]
     Write <results>, one "script: status" line per script, and the scripts
     that regressed to <results>.regressions; print a Markdown summary; and
@@ -18,7 +19,7 @@ import os
 import re
 import sys
 
-REGRESS = os.path.dirname(os.path.abspath(__file__))
+REGRESS = 'regress'
 
 
 def read_status(path):
