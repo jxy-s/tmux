@@ -18,6 +18,25 @@ Requirements: Windows 10 (1809 or later) or Windows 11. Panes run `$SHELL`
 when it is set, otherwise PowerShell 7, Windows PowerShell or `cmd.exe`, the
 first one found.
 
+## Using it over SSH
+
+`tmux attach` over SSH reaches a server started on the desktop: each user
+has one socket, whichever Windows session they log on to. A server started
+over SSH instead runs in session 0, which has no visible desktop, so its
+panes have no clipboard, mapped drives or network credentials, and
+graphical programs never show.
+
+To have sessions created over SSH run on your desktop, start a server there
+when you log on and keep it running when its last session closes:
+
+1. Add `set -g exit-empty off` to `~/.tmux.conf`.
+2. Create a shortcut in the Startup folder (`shell:startup`) that runs
+   `tmux.exe new -d`, minimized.
+
+`tmux new` over SSH then asks that server for the session, so it runs on
+your desktop, unelevated, as you. No service or administrator rights are
+needed.
+
 ## Releases and branches
 
 - Releases are named after the upstream release they build:
