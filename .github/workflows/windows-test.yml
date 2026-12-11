@@ -89,7 +89,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/baseline"
           if [ -n "$id" ]; then
             gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" >"$RUNNER_TEMP/baseline.zip"
-            unzip -o -q "$RUNNER_TEMP/baseline.zip" -d "$RUNNER_TEMP/baseline"
+            python -m zipfile -e "$RUNNER_TEMP/baseline.zip" "$RUNNER_TEMP/baseline"
           fi
           echo "baseline $NAME: ${id:-none}" | tee -a "$GITHUB_STEP_SUMMARY"
 
