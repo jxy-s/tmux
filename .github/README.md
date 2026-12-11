@@ -41,7 +41,8 @@ needed.
 
 - Releases are named after the upstream release they build:
   `3.8-windows.1` is upstream 3.8 with the first build of the Windows port.
-- `release-3.8` and the like hold the source of each release line.
+- `release-3.8`, `release-3.8a` and so on hold the source of each release,
+  one branch per upstream tag.
 - `windows` is the development branch. It is tested against upstream's
   master nightly and moves onto it weekly, or sooner when upstream tags a
   release; it is not a release.
