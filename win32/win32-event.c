@@ -20,7 +20,9 @@
  * (a file, pipe or console) is replaced by one end of a socketpair, with a
  * thread copying between the fd and the other end: a reader thread for
  * EV_READ or a read callback, a writer thread for EV_WRITE or a write
- * callback. Closing the CRT fd lets a writer drain first; so does exit.
+ * callback. Closing the CRT fd lets a writer drain first; so does exit. A
+ * writer whose _write fails ends its socket, and a write-only bufferevent
+ * reports that as a write error with the writer's errno.
  * EV_SIGNAL events go to win32-signal.c.
  */
 
@@ -50,6 +52,10 @@ struct bridge {
 	HANDLE		 reader;
 	HANDLE		 writer;
 	volatile LONG	 writing;	/* writer between recv and _write */
+	volatile LONG	 error;		/* errno of the writer's failed _write */
+	bufferevent_data_cb writecb;	/* a write-only bufferevent's */
+	bufferevent_event_cb errorcb;
+	void		*cbarg;
 	struct bridge	*next;
 };
 
@@ -88,7 +94,7 @@ bridge_writer(void *arg)
 {
 	struct bridge	*b = arg;
 	char		 buf[16384];
-	int		 n, off, written;
+	int		 n, off, written, error;
 
 	for (;;) {
 		n = recv((SOCKET)b->thread_end, buf, sizeof buf, 0);
@@ -98,7 +104,15 @@ bridge_writer(void *arg)
 		for (off = 0; off < n; off += written) {
 			written = _write(b->fd, buf + off, n - off);
 			if (written <= 0) {
+				/* The CRT's errno for a broken pipe is not EPIPE. */
+				error = EIO;
+				if (written < 0)
+					error = win32_errno_from_win(
+					    GetLastError());
+				InterlockedExchange(&b->error, error);
 				InterlockedExchange(&b->writing, 0);
+				/* The user socket sees end of file. */
+				shutdown((SOCKET)b->thread_end, SD_BOTH);
 				return (0);
 			}
 		}
@@ -320,21 +334,66 @@ win32_event_set(struct event *ev, int fd, short events,
 	event_set(ev, fd, events, (event_callback_fn)cb, arg);
 }
 
+static void
+bridge_write_cb(struct bufferevent *bev, void *arg)
+{
+	struct bridge	*b = arg;
+
+	b->writecb(bev, b->cbarg);
+}
+
+/* A writer's failed _write, reported as the write error it was. */
+static void
+bridge_error_cb(struct bufferevent *bev, short what, void *arg)
+{
+	struct bridge	*b = arg;
+
+	if (b->error != 0) {
+		what = EVBUFFER_WRITE|EVBUFFER_ERROR;
+		errno = b->error;
+	}
+	b->errorcb(bev, what, b->cbarg);
+}
+
 struct bufferevent *
 win32_bufferevent_new(int fd, bufferevent_data_cb readcb,
     bufferevent_data_cb writecb, bufferevent_event_cb errorcb, void *arg)
 {
-	int	flags = 0;
+	struct bufferevent	*bev;
+	struct bridge		*b;
+	int			 crt_fd = fd, flags = 0;
 
 	if (readcb != NULL && win32_fd_is_socket(fd))
 		bridge_arm(fd);
-	if (fd >= 0 && !win32_fd_is_socket(fd)) {
-		if (readcb != NULL)
-			flags |= BRIDGE_READ;
-		if (writecb != NULL)
-			flags |= BRIDGE_WRITE;
-		if ((fd = bridge_get(fd, flags)) == -1)
-			return (NULL);
+	if (fd < 0 || win32_fd_is_socket(fd))
+		return (bufferevent_new(fd, readcb, writecb, errorcb, arg));
+
+	if (readcb != NULL)
+		flags |= BRIDGE_READ;
+	if (writecb != NULL)
+		flags |= BRIDGE_WRITE;
+	if ((fd = bridge_get(fd, flags)) == -1)
+		return (NULL);
+	if (readcb != NULL || writecb == NULL || errorcb == NULL)
+		return (bufferevent_new(fd, readcb, writecb, errorcb, arg));
+
+	/*
+	 * Write only: on Unix the write itself fails, here the writer thread's
+	 * does after libevent's succeeded. Watch for its end of file too.
+	 */
+	AcquireSRWLockShared(&bridge_lock);
+	for (b = bridges; b != NULL; b = b->next) {
+		if (b->fd == crt_fd)
+			break;
 	}
-	return (bufferevent_new(fd, readcb, writecb, errorcb, arg));
+	ReleaseSRWLockShared(&bridge_lock);
+	if (b == NULL)
+		return (bufferevent_new(fd, readcb, writecb, errorcb, arg));
+	b->writecb = writecb;
+	b->errorcb = errorcb;
+	b->cbarg = arg;
+	bev = bufferevent_new(fd, NULL, bridge_write_cb, bridge_error_cb, b);
+	if (bev != NULL)
+		bufferevent_enable(bev, EV_READ);
+	return (bev);
 }
