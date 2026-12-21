@@ -190,14 +190,17 @@ process_terminating(int signo)
 /*
  * kill(2). Signals to this process are delivered through the event loop.
  * Another process cannot be sent a signal: terminating signals end it (and
- * a child's wait status then shows the signal), the rest are ignored.
+ * a child's wait status then shows the signal), the rest are ignored. A
+ * child of ours ends with its job object: without exec, the program a shell
+ * was told to exec runs as that shell's child, not in its place.
  */
 int
 kill(pid_t pid, int signo)
 {
 	struct child	*c;
-	HANDLE		 h;
+	HANDLE		 h, job = NULL;
 	DWORD		 code;
+	BOOL		 ok;
 
 	if (pid == 0 || pid < -1)
 		return (killpg(pid == 0 ? getpid() : -pid, signo));
@@ -224,10 +227,17 @@ kill(pid_t pid, int signo)
 	}
 	if (signo != 0 && process_terminating(signo)) {
 		AcquireSRWLockExclusive(&child_lock);
-		if ((c = process_find(pid)) != NULL && c->signo == 0)
-			c->signo = signo;
+		if ((c = process_find(pid)) != NULL) {
+			job = c->job;
+			if (c->signo == 0)
+				c->signo = signo;
+		}
 		ReleaseSRWLockExclusive(&child_lock);
-		if (!TerminateProcess(h, 128 + signo)) {
+		if (job != NULL)
+			ok = TerminateJobObject(job, 128 + signo);
+		else
+			ok = TerminateProcess(h, 128 + signo);
+		if (!ok) {
 			win32_set_errno_win();
 			CloseHandle(h);
 			return (-1);
