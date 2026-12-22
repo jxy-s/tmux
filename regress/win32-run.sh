@@ -134,6 +134,15 @@ export -f chmod
 # python3.exe, run through exec-native (started directly by Git's runtime
 # it would inherit Git's mount table). Otherwise the Windows Python
 # launcher stands in. An exported function survives the scripts' own PATH.
+# Scripts that put a client on a Windows console need a Windows Python of
+# tmux.exe's architecture: $WIN32_RUN_WINPYTHON, or the launcher's.
+if [ -z "$WIN32_RUN_WINPYTHON" ]; then
+	WIN32_RUN_WINPYTHON=$(/c/Windows/py.exe -3 -c \
+	    'import sys; print(sys.executable)' 2>/dev/null | tr -d '\r')
+fi
+[ -z "$WIN32_RUN_WINPYTHON" ] ||
+    WIN32_RUN_WINPYTHON=$(cygpath -u "$WIN32_RUN_WINPYTHON")
+export WIN32_RUN_WINPYTHON
 if [ -n "$WIN32_RUN_PYTHON" ]; then
 	# Its own bin first: a program it forks from Git's tree belongs to the
 	# other installation, and the fork/exec handshake never completes.
