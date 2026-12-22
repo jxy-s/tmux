@@ -95,6 +95,9 @@ static DWORD			 tty_saved_in, tty_saved_out;
 static UINT			 tty_saved_cp, tty_saved_outcp;
 static HANDLE			 tty_saved_in_h, tty_saved_out_h;
 
+/* This process, not the server or a parent, made its console raw. */
+static int			 tty_self_raw;
+
 static HANDLE
 tty_handle(int fd)
 {
@@ -400,6 +403,8 @@ tty_input(struct tty_proxy *tp)
 			nw = 2;
 		}
 		high = 0;
+		if (wc[0] == '\r' && (tp->shared->tio.c_iflag & ICRNL))
+			wc[0] = '\n';
 		for (j = 0; j < records[i].Event.KeyEvent.wRepeatCount; j++) {
 			if (len + 8 > sizeof buf)
 				break;
@@ -412,6 +417,11 @@ tty_input(struct tty_proxy *tp)
 	tty_send(tp, buf, len);
 }
 
+/*
+ * Input is left on the console until the terminal is raw. The server makes
+ * it so for an attached client, but a control mode client (-CC) does it
+ * itself before passing the console.
+ */
 static DWORD WINAPI
 tty_reader(void *arg)
 {
@@ -420,7 +430,7 @@ tty_reader(void *arg)
 	struct termios		 tio;
 	DWORD			 r, timeout;
 	ULONGLONG		 age;
-	int			 raw = 0;
+	int			 raw = tty_self_raw;
 
 	wait[0] = tp->event;
 	wait[1] = tp->in;
@@ -799,6 +809,7 @@ tcsetattr(int fd, int action, const struct termios *tio)
 		return (-1);
 	}
 	tty_apply(tio);
+	tty_self_raw = !(tio->c_lflag & ICANON);
 	return (0);
 }
 
