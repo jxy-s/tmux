@@ -122,10 +122,11 @@ bridge_writer(void *arg)
 }
 
 /*
- * At exit, let the writer finish what was sent. A passed socket has another
- * process holding a copy, so end of file may never come before that
- * process lets go: wait only until nothing is left unread or being
- * written.
+ * At exit, let the writer finish what was sent. Its recv can miss the end of
+ * file from shutdown (a Windows AF_UNIX race), so once nothing is left unread
+ * wake it from its own end. A passed socket has another process holding a
+ * copy, so end of file may never come before that process lets go: wait only
+ * until nothing is left unread or being written.
  */
 static void
 bridge_drain(struct bridge *b)
@@ -135,12 +136,17 @@ bridge_drain(struct bridge *b)
 
 	if (b->writer == NULL)
 		return;
+	start = GetTickCount();
 	if (~b->flags & BRIDGE_PASSED) {
 		shutdown((SOCKET)b->user, SD_SEND);
-		WaitForSingleObject(b->writer, BRIDGE_DRAIN_MS);
+		while (WaitForSingleObject(b->writer, 10) == WAIT_TIMEOUT &&
+		    GetTickCount() - start < BRIDGE_DRAIN_MS) {
+			if (ioctlsocket((SOCKET)b->thread_end, FIONREAD,
+			    &pending) == 0 && pending == 0)
+				shutdown((SOCKET)b->thread_end, SD_BOTH);
+		}
 		return;
 	}
-	start = GetTickCount();
 	while (GetTickCount() - start < BRIDGE_DRAIN_MS) {
 		if (ioctlsocket((SOCKET)b->thread_end, FIONREAD, &pending) != 0)
 			break;
