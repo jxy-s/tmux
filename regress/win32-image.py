@@ -59,7 +59,10 @@ def pane(directory, title=""):
     """Stands in for cat: echo keys, and what is appended to a file."""
     set_raw()
     threading.Thread(target=echo, daemon=True).start()
-    with open(os.path.join(directory, os.environ["TMUX_PANE"]), "a+b",
+    # A respawned pane starts afresh, but nothing waits for one with no title,
+    # which may have been written to already.
+    mode = "w+b" if title else "a+b"
+    with open(os.path.join(directory, os.environ["TMUX_PANE"]), mode,
             buffering=0) as f:
         f.seek(0)
         os.write(1, b"\033]2;" + title.encode() + b"\007")
