@@ -124,12 +124,19 @@ tigetnum(const char *name)
 	return (te->number);
 }
 
+/*
+ * As ncurses: 0 for a standard flag that the entry lacks, -1 for an extended
+ * one (tmux takes any other value as present). The standard flags here are
+ * those tmux asks for.
+ */
 int
 tigetflag(const char *name)
 {
-	if (terminfo_find(name, TERMINFO_FLAG) == NULL)
+	if (terminfo_find(name, TERMINFO_FLAG) != NULL)
+		return (1);
+	if (strcmp(name, "am") == 0 || strcmp(name, "bce") == 0)
 		return (0);
-	return (1);
+	return (-1);
 }
 
 /*
