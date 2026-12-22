@@ -139,8 +139,9 @@ jobs:
           name: results-${{ matrix.arch }}
           path: ${{ runner.temp }}/out
 
-      # tmux.exe links libevent, TRE, utf8proc, zlib and libpng statically and
-      # ships Microsoft's ConPTY; their licenses travel with the binaries.
+      # tmux.exe links its dependencies statically and ships Microsoft's
+      # ConPTY; their licenses travel with the binaries. Release branches from
+      # before image support have no zlib or libpng.
       - name: notices
         run: |
           d=build/$PRESET
@@ -152,6 +153,9 @@ jobs:
                 "utf8proc|$d/_deps/utf8proc-src/LICENSE.md" \
                 "zlib|$d/_deps/zlib-src/LICENSE" \
                 "libpng|$d/_deps/libpng-src/LICENSE"; do
+              case $pair in
+              zlib*|libpng*) [ -d "$(dirname "${pair#*|}")" ] || continue ;;
+              esac
               printf '\n==== %s ====\n\n' "${pair%%|*}"
               cat "${pair#*|}"
             done
