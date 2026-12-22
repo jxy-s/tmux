@@ -159,7 +159,10 @@ class PseudoConsole:
         self.lib.ConptyResizePseudoConsole(self.console, sy << 16 | sx)
 
     def close(self):
+        if self.console is None:
+            return
         kernel32.WaitForSingleObject(self.process.hProcess, 5000)
         self.lib.ConptyClosePseudoConsole(self.console)
+        self.console = None
         kernel32.CloseHandle(self.process.hProcess)
         kernel32.CloseHandle(self.input)

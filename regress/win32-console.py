@@ -15,6 +15,12 @@ from ctypes import wintypes
 from win32_conpty import PseudoConsole, check, kernel32
 
 ENABLE_VIRTUAL_TERMINAL_INPUT = 0x200
+PROCESS_SUSPEND_RESUME = 0x800
+
+ntdll = ctypes.WinDLL("ntdll")
+ntdll.NtSuspendProcess.argtypes = [wintypes.HANDLE]
+ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+kernel32.OpenProcess.restype = wintypes.HANDLE
 
 
 def modes():
@@ -178,6 +184,42 @@ def case_attach_early(test):
     test.wait(lambda: test.typed() == b"early\r".hex(), "early keys")
     test.console.write(b"\002d")
     test.finish()
+
+
+def case_attach_replies(test):
+    """No terminal reply reaches the pane, wherever a read splits them."""
+    PseudoConsole.answer = lambda self, data: None
+    for pad in range(0, 24, 3):
+        test.output = b""
+        test.start("attach-session")
+        # The console asks DA1 itself first and takes one reply.
+        test.expect(b"\033[c", "console's DA1 query")
+        test.console.write(b"\033[?61c")
+        test.expect(b"\033[>q", "XTVERSION query")
+        test.output = test.output[test.output.index(b"\033[>q"):]
+        test.expect(b"\033[c", "DA1 query")
+        images = test.run("display-message", "-p", "#{image_support}") == "1"
+        if images:
+            test.expect(b"\033[14t", "size query")
+        # Stop the client so that it reads the replies in full buffers.
+        test.wait(lambda: test.run("list-clients") != "", "attach")
+        client = kernel32.OpenProcess(PROCESS_SUSPEND_RESUME, False,
+            int(test.run("list-clients", "-F", "#{client_pid}")))
+        check(client)
+        ntdll.NtSuspendProcess(client)
+        test.console.write(b"\033[>84;0;0c\033P>|test %s\033\\"
+            b"\033[?2026;2$y\033[?1;2;4c" % (b"x" * pad) +
+            (b"\033[8;24;80t\033[4;384;640t" if images else b""))
+        time.sleep(0.2)
+        ntdll.NtResumeProcess(client)
+        kernel32.CloseHandle(client)
+        time.sleep(0.5)
+        assert test.typed() == "", ("reply typed", pad,
+            bytes.fromhex(test.typed()))
+        test.run("detach-client")
+        test.finish()
+        os.unlink(test.result)
+        test.console.close()
 
 
 def case_raw_typeahead(test):
