@@ -71,6 +71,8 @@ struct tty_proxy {
 	char			 held[64];	/* DA1 reply held back */
 	size_t			 heldlen;
 	ULONGLONG		 held_at;
+	int			 held_ready;	/* what it waited for came */
+	int			 sequence;	/* where the input sent ends */
 
 	struct tty_proxy	*next;
 };
@@ -279,6 +281,11 @@ tty_writer(void *arg)
 
 #define TTY_HOLD_MS	200
 
+#define TTY_SEQ_NONE	0
+#define TTY_SEQ_ESC	1
+#define TTY_SEQ_CSI	2
+#define TTY_SEQ_STRING	3
+
 /* Length of a complete reply of the given kind at buf, or 0. */
 static size_t
 tty_reply(const char *buf, size_t len, int xda)
@@ -311,7 +318,44 @@ tty_flush_held(struct tty_proxy *tp)
 	if (tp->heldlen != 0)
 		send((SOCKET)tp->thread_end, tp->held, (int)tp->heldlen, 0);
 	tp->heldlen = 0;
+	tp->held_ready = 0;
 	InterlockedExchange(&tp->xda_pending, 0);
+}
+
+/*
+ * Follow escape sequences in the input sent, which a read may split: the
+ * result is TTY_SEQ_NONE if it ends outside one.
+ */
+static void
+tty_follow(struct tty_proxy *tp, const char *buf, size_t len)
+{
+	size_t	i;
+
+	for (i = 0; i < len; i++) {
+		if (buf[i] == '\033') {
+			tp->sequence = TTY_SEQ_ESC;
+			continue;
+		}
+		switch (tp->sequence) {
+		case TTY_SEQ_ESC:
+			if (buf[i] == '[')
+				tp->sequence = TTY_SEQ_CSI;
+			else if (buf[i] != '\0' &&
+			    strchr("P]_^X", buf[i]) != NULL)
+				tp->sequence = TTY_SEQ_STRING;
+			else
+				tp->sequence = TTY_SEQ_NONE;
+			break;
+		case TTY_SEQ_CSI:
+			if (buf[i] >= 0x40 && buf[i] <= 0x7e)
+				tp->sequence = TTY_SEQ_NONE;
+			break;
+		case TTY_SEQ_STRING:
+			if (buf[i] == '\007')
+				tp->sequence = TTY_SEQ_NONE;
+			break;
+		}
+	}
 }
 
 /*
@@ -320,7 +364,7 @@ tty_flush_held(struct tty_proxy *tp)
  * under Windows Terminal) answers DA1 itself but passes XTVERSION on to the
  * terminal behind it, whose reply comes later and would be read as keys. So
  * while an XTVERSION reply is due, a DA1 reply is held back until it comes,
- * or for TTY_HOLD_MS.
+ * or for TTY_HOLD_MS, and then sent where no other sequence is split.
  */
 static void
 tty_send(struct tty_proxy *tp, char *buf, size_t len)
@@ -334,7 +378,7 @@ tty_send(struct tty_proxy *tp, char *buf, size_t len)
 				continue;
 			if (tty_reply(buf + i, len - i, 1) != 0)
 				xda = 1;
-			if (tp->heldlen != 0 ||
+			if (xda || tp->heldlen != 0 ||
 			    (n = tty_reply(buf + i, len - i, 0)) == 0 ||
 			    n > sizeof tp->held)
 				continue;
@@ -348,7 +392,11 @@ tty_send(struct tty_proxy *tp, char *buf, size_t len)
 	}
 	if (len != 0)
 		send((SOCKET)tp->thread_end, buf, (int)len, 0);
+	tty_follow(tp, buf, len);
 	if (xda)
+		tp->held_ready = 1;
+	if (tp->held_ready &&
+	    (tp->heldlen == 0 || tp->sequence == TTY_SEQ_NONE))
 		tty_flush_held(tp);
 }
 
