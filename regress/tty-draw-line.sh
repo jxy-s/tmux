@@ -9,6 +9,7 @@ TERM=screen
 LC_ALL=C.UTF-8
 export TERM LC_ALL
 
+. ./regress-common.inc
 [ -z "$TEST_TMUX" ] && TEST_TMUX=$(readlink -f ../tmux)
 TMUX="$TEST_TMUX -LtestA$$ -f/dev/null"
 TMUX2="$TEST_TMUX -LtestB$$ -f/dev/null"
@@ -101,6 +102,7 @@ $TMUX -f/dev/null new -d -x20 -y6 || exit 1
 $TMUX set -g status off || exit 1
 $TMUX send -l "$TMUX2 attach" || exit 1
 $TMUX send Enter || exit 1
+wait_for_clients 1 $TMUX2 || fail "inner client did not attach"
 sleep 1
 CLIENT=$($TMUX2 list-clients -F '#{client_name}' | head -1)
 [ -n "$CLIENT" ] || fail "no inner client"
