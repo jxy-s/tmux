@@ -195,9 +195,11 @@ def case_attach_replies(test):
         # The console asks DA1 itself first and takes one reply.
         test.expect(b"\033[c", "console's DA1 query")
         test.console.write(b"\033[?61c")
+        test.output = test.output[test.output.index(b"\033[c") + 3:]
         test.expect(b"\033[>q", "XTVERSION query")
-        test.output = test.output[test.output.index(b"\033[>q"):]
         test.expect(b"\033[c", "DA1 query")
+        # tmux 3.8 asks DA1 first, later versions last.
+        first = test.output.index(b"\033[c") < test.output.index(b"\033[>q")
         images = test.run("display-message", "-p", "#{image_support}") == "1"
         if images:
             test.expect(b"\033[14t", "size query")
@@ -207,8 +209,12 @@ def case_attach_replies(test):
             int(test.run("list-clients", "-F", "#{client_pid}")))
         check(client)
         ntdll.NtSuspendProcess(client)
-        test.console.write(b"\033[>84;0;0c\033P>|test %s\033\\"
-            b"\033[?2026;2$y\033[?1;2;4c" % (b"x" * pad) +
+        da1 = b"\033[?1;2;4c"
+        test.console.write((da1 if first else b"") +
+            b"\033[>84;0;0c\033P>|test %s\033\\\033[?2026;2$y"
+            b"\033]10;rgb:c8c8/c0c0/9393\033\\"
+            b"\033]11;rgb:0505/0505/0505\033\\" % (b"x" * pad) +
+            (b"" if first else da1) +
             (b"\033[8;24;80t\033[4;384;640t" if images else b""))
         time.sleep(0.2)
         ntdll.NtResumeProcess(client)
