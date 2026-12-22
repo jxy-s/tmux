@@ -37,6 +37,18 @@ if(NOT TMUX_SOURCES OR NOT TMUX_YACC)
 	message(FATAL_ERROR "could not read dist_tmux_SOURCES from Makefile.am")
 endif()
 
+# configure's --enable-images, on by default here.
+option(TMUX_IMAGES "Build with image support (kitty graphics and sixel)" ON)
+if(TMUX_IMAGES)
+	string(REGEX MATCH "\nif ENABLE_IMAGES\ndist_tmux_SOURCES \\+= ([^\n]*\\\\\n)*[^\n]*\n"
+		_block "${_makefile_am}")
+	string(REGEX MATCHALL "[a-z0-9-]+\\.c" _block "${_block}")
+	if(NOT _block)
+		message(FATAL_ERROR "could not read the image sources from Makefile.am")
+	endif()
+	list(APPEND TMUX_SOURCES ${_block})
+endif()
+
 find_program(BISON_EXECUTABLE NAMES win_bison bison yacc REQUIRED)
 # winflexbison finds its data directory beside the real executable, not
 # beside a WinGet link to it.
@@ -154,7 +166,64 @@ target_include_directories(tre PRIVATE "${CMAKE_SOURCE_DIR}/win32/tre")
 target_include_directories(tre PUBLIC "${tre_SOURCE_DIR}/local_includes")
 target_compile_definitions(tre PRIVATE HAVE_CONFIG_H _CRT_SECURE_NO_WARNINGS)
 
-foreach(_dep event_core_static utf8proc tre)
+# zlib and libpng for images. Their own CMake builds add shared libraries,
+# tests and install rules: populate only, then build the library sources.
+# libpng goes without its Neon and SSE code: it decodes untrusted images, and
+# plain C is fast enough.
+if(TMUX_IMAGES)
+	FetchContent_Declare(zlib
+		URL https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz
+		URL_HASH SHA256=02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584
+		DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+		SOURCE_SUBDIR no-cmake)
+	FetchContent_Declare(libpng
+		URL https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.59.tar.gz
+		URL_HASH SHA256=2540302a1844ad2b2b501977abecfa850f265f97b78f065a712ab4074a89f5b5
+		DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+		SOURCE_SUBDIR no-cmake)
+	FetchContent_MakeAvailable(zlib libpng)
+	add_library(zlib STATIC
+		${zlib_SOURCE_DIR}/adler32.c
+		${zlib_SOURCE_DIR}/compress.c
+		${zlib_SOURCE_DIR}/crc32.c
+		${zlib_SOURCE_DIR}/deflate.c
+		${zlib_SOURCE_DIR}/inffast.c
+		${zlib_SOURCE_DIR}/inflate.c
+		${zlib_SOURCE_DIR}/inftrees.c
+		${zlib_SOURCE_DIR}/trees.c
+		${zlib_SOURCE_DIR}/uncompr.c
+		${zlib_SOURCE_DIR}/zutil.c)
+	target_include_directories(zlib PUBLIC "${zlib_SOURCE_DIR}")
+	configure_file("${libpng_SOURCE_DIR}/scripts/pnglibconf.h.prebuilt"
+		"${CMAKE_BINARY_DIR}/libpng/pnglibconf.h" COPYONLY)
+	add_library(png STATIC
+		${libpng_SOURCE_DIR}/png.c
+		${libpng_SOURCE_DIR}/pngerror.c
+		${libpng_SOURCE_DIR}/pngget.c
+		${libpng_SOURCE_DIR}/pngmem.c
+		${libpng_SOURCE_DIR}/pngpread.c
+		${libpng_SOURCE_DIR}/pngread.c
+		${libpng_SOURCE_DIR}/pngrio.c
+		${libpng_SOURCE_DIR}/pngrtran.c
+		${libpng_SOURCE_DIR}/pngrutil.c
+		${libpng_SOURCE_DIR}/pngset.c
+		${libpng_SOURCE_DIR}/pngtrans.c
+		${libpng_SOURCE_DIR}/pngwio.c
+		${libpng_SOURCE_DIR}/pngwrite.c
+		${libpng_SOURCE_DIR}/pngwtran.c
+		${libpng_SOURCE_DIR}/pngwutil.c)
+	target_include_directories(png PUBLIC
+		"${libpng_SOURCE_DIR}"
+		"${CMAKE_BINARY_DIR}/libpng")
+	target_compile_definitions(png PRIVATE
+		PNG_ARM_NEON_OPT=0
+		PNG_INTEL_SSE_OPT=0
+		_CRT_SECURE_NO_WARNINGS)
+	target_link_libraries(png PUBLIC zlib)
+	set(TMUX_IMAGE_LIBS png zlib)
+endif()
+
+foreach(_dep event_core_static utf8proc tre ${TMUX_IMAGE_LIBS})
 	target_compile_options(${_dep} PRIVATE -w)
 endforeach()
 
@@ -203,6 +272,8 @@ target_compile_definitions(tmux PRIVATE
 	HAVE_HTONLL
 	HAVE_NTOHLL
 	$<$<CONFIG:Debug>:DEBUG>
+	$<$<BOOL:${TMUX_IMAGES}>:ENABLE_IMAGES>
+	$<$<BOOL:${TMUX_IMAGES}>:HAVE_LIBPNG>
 )
 
 target_compile_options(tmux PRIVATE
@@ -234,6 +305,7 @@ target_link_libraries(tmux PRIVATE
 	event_core_static
 	utf8proc
 	tre
+	${TMUX_IMAGE_LIBS}
 	ws2_32
 	advapi32
 	userenv
