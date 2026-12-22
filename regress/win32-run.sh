@@ -33,6 +33,17 @@ if [ "$1" = --one ]; then
 		SHELL=C:/Windows/System32/cmd.exe
 		export SHELL
 	fi
+	# Their Python attaches clients to a Unix PTY; this puts them on ConPTY.
+	case "$script" in
+	image-*.sh|side-status-image.sh)
+		TEST_TMUX=$(cygpath -m "$TEST_TMUX")
+		python3()
+		{
+			"$WIN32_RUN_WINPYTHON" -B "$WIN32_RUN_IMAGE" "$@"
+		}
+		export -f python3
+		;;
+	esac
 	t0=${EPOCHREALTIME/./}
 	"$WIN32_RUN_JOB" "${WIN32_RUN_TIMEOUT:-600}" "$WIN32_RUN_SHELL" \
 	    "$script" >"/tmp/win32-run-$script.log" 2>&1
@@ -83,6 +94,8 @@ exec "$WIN32_RUN_EXE" "\$@"
 EOF
 chmod +x "$WIN32_RUN_WRAPPER"
 
+WIN32_RUN_IMAGE=$(cygpath -am "$(dirname "$0")/win32-image.py")
+export WIN32_RUN_IMAGE
 export WIN32_RUN_EXE WIN32_RUN_JOB WIN32_RUN_SHELL WIN32_RUN_WRAPPER
 export MSYS_NO_PATHCONV=1
 export MSYS2_ARG_CONV_EXCL='*'
