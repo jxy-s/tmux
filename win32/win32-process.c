@@ -338,9 +338,37 @@ process_rva(u_char *base, DWORD size, IMAGE_SECTION_HEADER *sec,
 }
 
 /*
- * Does the program link the MSYS or Cygwin runtime? Such a program splits
- * its command line by Cygwin's rules, not the CRT's: inside double quotes
- * "\\" is one backslash wherever it is. Found from the PE import table.
+ * Is this one of Git's launchers (bin/sh.exe, bin/bash.exe)? They are native
+ * but pass their command line as is to the MSYS program of the same name in
+ * usr/bin.
+ */
+static int
+process_is_msys_launcher(const char *file)
+{
+	char		 path[PATH_MAX];
+	const char	*name, *dir;
+
+	for (name = file + strlen(file); name > file; name--) {
+		if (name[-1] == '/' || name[-1] == '\\')
+			break;
+	}
+	if (name - file < 5)
+		return (0);
+	dir = name - 4;
+	if (strncasecmp(dir, "bin", 3) != 0 ||
+	    (dir[-1] != '/' && dir[-1] != '\\'))
+		return (0);
+	if (snprintf(path, sizeof path, "%.*susr/bin/%s", (int)(dir - file),
+	    file, name) >= (int)sizeof path)
+		return (0);
+	return (win32_is_cygwin_program(path));
+}
+
+/*
+ * Does the program link the MSYS or Cygwin runtime, or launch one that does?
+ * Such a program splits its command line by Cygwin's rules, not the CRT's:
+ * inside double quotes "\\" is one backslash wherever it is. Found from the
+ * PE import table.
  */
 int
 win32_is_cygwin_program(const char *file)
@@ -409,6 +437,8 @@ out:
 	if (map != NULL)
 		CloseHandle(map);
 	CloseHandle(h);
+	if (!result)
+		result = process_is_msys_launcher(file);
 	strlcpy(last, file, sizeof last);
 	last_result = result;
 	return (result);
