@@ -2,7 +2,8 @@ name: 'Windows setup'
 description: >-
   Developer environment for the native Windows build on a hosted runner:
   winflexbison, the VS environment with clang-cl, and MSYS2's python3 for
-  the regress scripts (WIN32_RUN_PYTHON).
+  the regress scripts (WIN32_RUN_PYTHON), beside the runner's own
+  (WIN32_RUN_WINPYTHON).
 
 inputs:
   arch:
@@ -55,3 +56,4 @@ runs:
         msys=$(cygpath -u "$MSYS2_LOCATION")
         echo 'none /tmp usertemp binary,posix=0,noacl 0 0' >>"$msys/etc/fstab"
         echo "WIN32_RUN_PYTHON=$(cygpath -m "$msys/usr/bin/python3.exe")" >>"$GITHUB_ENV"
+        echo "WIN32_RUN_WINPYTHON=$(python -c 'import sys; print(sys.executable)' | tr -d '\r')" >>"$GITHUB_ENV"
