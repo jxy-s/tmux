@@ -126,9 +126,18 @@ class Test:
 
     def finish(self):
         """The client has exited, leaving the console as it was."""
-        self.wait(lambda: os.path.exists(self.result), "client exit")
-        with open(self.result) as f:
-            status, same, before, after, typed = eval(f.read())
+        text = []
+
+        def read():
+            # A scanner may hold a new file open.
+            try:
+                with open(self.result) as f:
+                    text.append(f.read())
+            except (FileNotFoundError, PermissionError):
+                return False
+            return True
+        self.wait(read, "client exit")
+        status, same, before, after, typed = eval(text[0])
         assert status == 0, ("status", status)
         assert same, ("console modes", before, after)
         return typed
@@ -224,7 +233,7 @@ def case_attach_replies(test):
             bytes.fromhex(test.typed()))
         test.run("detach-client")
         test.finish()
-        os.unlink(test.result)
+        test.result += "+"
         test.console.close()
 
 
