@@ -88,6 +88,7 @@ class Test:
         self.keys = os.path.join(directory, "keys")
         self.result = os.path.join(directory, "result")
         self.output = b""
+        self.console = None
         self.run("new-session", "-d", "-x80", "-y24", sys.executable, "-B",
             os.path.abspath(__file__), "--keys", self.keys)
         self.wait(lambda: self.typed() is not None, "pane")
@@ -154,7 +155,8 @@ class Test:
     def close(self):
         subprocess.run(self.server + ["kill-server"], env=self.env,
             capture_output=True, timeout=20)
-        self.console.close()
+        if self.console is not None:
+            self.console.close()
 
 
 def case_control_cr(test):
@@ -175,6 +177,90 @@ def case_control_lf(test):
     test.console.write(b"detach-client\n")
     test.expect(b"%exit", "detach")
     test.finish()
+
+
+def case_control_line(test):
+    """-C leaves the console its line mode, as a Unix tty, and reads it."""
+    test.start("-C", "attach-session")
+    test.expect(b"%session-changed", "attach")
+    for i in range(3):
+        test.console.write(b"display-message -p 'line'_%d\r" % i)
+        test.expect(b"line_%d" % i, "reply to a line")
+    test.console.write("display-message -p '\u00e9\U0001f600'_x\r".encode())
+    test.expect("\u00e9\U0001f600_x".encode(), "reply to UTF-8")
+    test.console.write(b"\003")
+    time.sleep(0.5)
+    test.console.write(b"display-message -p 'after'_c\r")
+    test.expect(b"after_c", "reply after ^C")
+    test.console.write(b"\004")
+    test.expect(b"%exit", "^D")
+    test.finish()
+
+
+def case_control_line_empty(test):
+    test.start("-C", "attach-session")
+    test.expect(b"%session-changed", "attach")
+    test.console.write(b"\r")
+    test.expect(b"%exit", "empty line")
+    test.finish()
+
+
+def lingers(test, exited):
+    time.sleep(1)
+    assert not exited(), "wait-exit did not wait"
+
+
+def wait_exit(test, *args):
+    test.start(*args, "attach-session")
+    test.expect(b"%session-changed", "attach")
+    test.console.write(b"refresh-client -f wait-exit\r")
+    test.wait(lambda: "wait-exit" in test.run("list-clients", "-F",
+        "#{client_flags}"), "flag")
+    test.run("detach-client", "-s", "0")
+    test.expect(b"%exit", "detach")
+    lingers(test, lambda: os.path.exists(test.result))
+    test.console.write(b"a\r")
+    lingers(test, lambda: os.path.exists(test.result))
+    test.console.write(b"\r")
+    test.finish()
+
+
+def case_wait_exit_raw(test):
+    wait_exit(test, "-CC")
+
+
+def case_wait_exit_line(test):
+    wait_exit(test, "-C")
+
+
+def case_wait_exit_pipe(test):
+    """wait-exit ends at an empty line, or at end of file."""
+    for end in (b"b\n\n", None):
+        client = subprocess.Popen(test.server + ["-C", "attach-session"],
+            env=test.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            client.stdin.write(b"refresh-client -f wait-exit\n")
+            client.stdin.flush()
+            test.wait(lambda: "wait-exit" in test.run("list-clients", "-F",
+                "#{client_flags}"), "flag")
+            test.run("detach-client", "-s", "0")
+            for line in client.stdout:
+                if line.startswith(b"%exit"):
+                    break
+            lingers(test, lambda: client.poll() is not None)
+            client.stdin.write(b"a\n")
+            client.stdin.flush()
+            lingers(test, lambda: client.poll() is not None)
+            if end is None:
+                client.stdin.close()
+            else:
+                client.stdin.write(end)
+                client.stdin.flush()
+            test.wait(lambda: client.poll() is not None, "client exit")
+            assert client.returncode == 0, ("status", client.returncode)
+        finally:
+            client.kill()
+            client.wait()
 
 
 def case_attach_keys(test):
