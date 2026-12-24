@@ -53,6 +53,7 @@ struct tty_shared {
 	struct winsize	 ws;
 	struct termios	 tio;
 	volatile LONG	 seq;
+	volatile LONG	 lines;		/* the server reads, raw or not */
 };
 
 /* A console passed to the server, seen from this (the client) side. */
@@ -88,6 +89,7 @@ struct tty_remote {
 };
 
 static struct tty_proxy		*tty_proxies;
+static struct tty_proxy		*tty_stdin;	/* the one with a reader */
 static struct tty_remote	*tty_remotes;
 static SRWLOCK			 tty_lock = SRWLOCK_INIT;
 
@@ -466,9 +468,68 @@ tty_input(struct tty_proxy *tp)
 }
 
 /*
- * Input is left on the console until the terminal is raw. The server makes
- * it so for an attached client, but a control mode client (-CC) does it
- * itself before passing the console.
+ * Send lines as the console edits them, until end of file: ^D on an empty
+ * line, as on a Unix tty.
+ */
+static void
+tty_read_lines(struct tty_proxy *tp)
+{
+	CONSOLE_READCONSOLE_CONTROL	 control;
+	wchar_t				 wc[2048], high = 0;
+	char				 buf[nitems(wc) * 3];
+	DWORD				 n, i, used;
+	int				 len, off, sent, eof;
+
+	memset(&control, 0, sizeof control);
+	control.nLength = sizeof control;
+	control.dwCtrlWakeupMask = 1 << 0x04;
+	for (;;) {
+		used = 0;
+		if (high != 0)
+			wc[used++] = high;
+		high = 0;
+		SetLastError(ERROR_SUCCESS);
+		if (!ReadConsoleW(tp->in, wc + used, nitems(wc) - used, &n,
+		    &control))
+			break;
+		if (n == 0) {
+			/* ^C is a signal and drops the line. */
+			if (GetLastError() == ERROR_OPERATION_ABORTED)
+				continue;
+			break;
+		}
+		n += used;
+		eof = 0;
+		for (i = used = 0; i < n; i++) {
+			if (wc[i] == 0x04)
+				eof = 1;
+			else if (wc[i] != '\r')
+				wc[used++] = wc[i];
+		}
+		if (used == 0) {
+			if (eof)
+				break;
+			continue;
+		}
+		if (IS_HIGH_SURROGATE(wc[used - 1]))
+			high = wc[--used];
+		len = WideCharToMultiByte(CP_UTF8, 0, wc, used, buf,
+		    sizeof buf, NULL, NULL);
+		for (off = 0; off < len; off += sent) {
+			sent = send((SOCKET)tp->thread_end, buf + off,
+			    len - off, 0);
+			if (sent <= 0)
+				return;
+		}
+	}
+	shutdown((SOCKET)tp->thread_end, SD_SEND);
+}
+
+/*
+ * Input is left on the console until the server reads it. For an attached
+ * client that is when it makes the terminal raw. A control mode client's
+ * terminal is raw already with -CC, which the client sees to before passing
+ * the console, and stays in line mode with -C.
  */
 static DWORD WINAPI
 tty_reader(void *arg)
@@ -497,6 +558,10 @@ tty_reader(void *arg)
 			tio = tp->shared->tio;
 			tty_apply(&tio);
 			raw = !(tio.c_lflag & ICANON);
+			if (!raw && tp->shared->lines) {
+				tty_read_lines(tp);
+				break;
+			}
 			continue;
 		}
 		if (r == WAIT_OBJECT_0 + 1) {
@@ -622,8 +687,10 @@ win32_tty_export(int fd, struct win32_fdpass *rec, DWORD pid)
 	}
 
 	tp->writer = CreateThread(NULL, 0, tty_writer, tp, 0, NULL);
-	if (tty_is_input(tp->in))
+	if (tty_is_input(tp->in)) {
 		tp->reader = CreateThread(NULL, 0, tty_reader, tp, 0, NULL);
+		tty_stdin = tp;
+	}
 	AcquireSRWLockExclusive(&tty_lock);
 	tp->next = tty_proxies;
 	tty_proxies = tp;
@@ -772,6 +839,33 @@ win32_tty_close(int fd)
 	if (tr->event != NULL)
 		CloseHandle(tr->event);
 	free(tr);
+}
+
+/* The server is about to read a client's terminal without making it raw. */
+void
+win32_tty_read_lines(int fd)
+{
+	struct tty_remote	*tr;
+
+	if ((tr = tty_remote(fd)) == NULL)
+		return;
+	InterlockedExchange(&tr->shared->lines, 1);
+	if (tr->event != NULL)
+		SetEvent(tr->event);
+}
+
+/*
+ * The socket this process's console input goes to once passed to the server,
+ * or -1. Starts reading it if the server did not.
+ */
+int
+win32_tty_input(void)
+{
+	if (tty_stdin == NULL)
+		return (-1);
+	if (InterlockedExchange(&tty_stdin->shared->lines, 1) == 0)
+		SetEvent(tty_stdin->event);
+	return (tty_stdin->peer);
 }
 
 int
