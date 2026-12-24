@@ -62,6 +62,7 @@ struct bridge {
 static struct bridge	*bridges;
 static SRWLOCK		 bridge_lock = SRWLOCK_INIT;
 static int		 bridge_atexit_done;
+static int		 bridge_stdin = -1;	/* passed stdin's socket */
 
 static DWORD WINAPI
 bridge_reader(void *arg)
@@ -235,7 +236,37 @@ win32_bridge_fd(int fd, int *lazy)
 	flags |= BRIDGE_PASSED;
 	if ((dup = _dup(fd)) == -1)
 		return (-1);
-	return (bridge_get(dup, flags));
+	fd = bridge_get(dup, flags);
+	if (*lazy)
+		bridge_stdin = fd;
+	return (fd);
+}
+
+/*
+ * The socket to poll and read in place of fd. Once stdin has been passed to
+ * the server a thread here reads it, so what the server left unread is in
+ * that thread's socket, not in stdin.
+ */
+int
+win32_bridge_input(int fd)
+{
+	static int	armed;
+	int		s;
+
+	if (fd < 0 || win32_fd_is_socket(fd))
+		return (fd);
+	if (fd == STDIN_FILENO) {
+		if ((s = win32_tty_input()) != -1)
+			return (s);
+		if (bridge_stdin != -1) {
+			/* The server may never have; a second is not read. */
+			if (!armed)
+				send((SOCKET)bridge_stdin, "", 1, 0);
+			armed = 1;
+			return (bridge_stdin);
+		}
+	}
+	return (bridge_get(fd, BRIDGE_READ));
 }
 
 /*
@@ -369,8 +400,11 @@ win32_bufferevent_new(int fd, bufferevent_data_cb readcb,
 	struct bridge		*b;
 	int			 crt_fd = fd, flags = 0;
 
-	if (readcb != NULL && win32_fd_is_socket(fd))
+	if (readcb != NULL && win32_fd_is_socket(fd)) {
 		bridge_arm(fd);
+		/* Not in event_set: tty.c, which uses that, sets raw mode. */
+		win32_tty_read_lines(fd);
+	}
 	if (fd < 0 || win32_fd_is_socket(fd))
 		return (bufferevent_new(fd, readcb, writecb, errorcb, arg));
 
@@ -402,4 +436,16 @@ win32_bufferevent_new(int fd, bufferevent_data_cb readcb,
 	if (bev != NULL)
 		bufferevent_enable(bev, EV_READ);
 	return (bev);
+}
+
+int
+win32_evbuffer_read(struct evbuffer *evb, int fd, int howmuch)
+{
+	int	n;
+
+	if ((fd = win32_bridge_input(fd)) == -1)
+		return (-1);
+	if ((n = evbuffer_read(evb, fd, howmuch)) == -1)
+		win32_set_errno_wsa();
+	return (n);
 }
