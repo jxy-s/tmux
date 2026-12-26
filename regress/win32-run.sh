@@ -74,6 +74,10 @@ WIN32_RUN_SHELL=$(cygpath -m /usr/bin/sh.exe)
 # pipe, and end of file still follows the FIFO's writer. The wrapper costs
 # a process start per call, so only scripts using mkfifo get it. Not named
 # "tmux": Cygwin would take that for tmux.exe and overwrite it.
+#
+# It also sends a "set" whose arguments are not valid UTF-8 through
+# source-file: a Windows command line is UTF-16, and the MSYS runtime turns
+# the stray bytes into other characters.
 WIN32_RUN_WRAPPER=$dir/tmux-wrapper
 cat >"$WIN32_RUN_WRAPPER" <<EOF
 #!/bin/bash
@@ -83,6 +87,27 @@ fifo()
 	# -e (pipes, files and devices pass it). Builtins only.
 	[ -h /proc/\$\$/fd/\$1 ] && [ ! -e /proc/\$\$/fd/\$1 ]
 }
+invalid()
+{
+	# iconv only for an argument with a byte outside printable ASCII.
+	local LC_ALL=C
+	[[ \$* == *[!\ -~]* ]] &&
+	    ! printf %s "\$*" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1
+}
+globals=()
+while [[ \$1 == -[Lf]?* ]]; do
+	globals+=("\$1")
+	shift
+done
+if [ "\$1" = set ] && invalid "\$@"; then
+	q="'\\\\''"
+	for arg; do
+		arg=\${arg//\'/"\$q"}
+		printf "'%s' " "\$arg"
+	done | "$WIN32_RUN_EXE" "\${globals[@]}" source-file -
+	exit
+fi
+set -- "\${globals[@]}" "\$@"
 if fifo 0 && fifo 1; then
 	exec "$WIN32_RUN_EXE" "\$@" < <(cat) > >(cat)
 elif fifo 0; then
