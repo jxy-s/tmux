@@ -171,7 +171,8 @@ export -f chmod
 # one (fcntl, pty, /tmp paths): $WIN32_RUN_PYTHON may name an MSYS2
 # python3.exe, run through exec-native (started directly by Git's runtime
 # it would inherit Git's mount table). Otherwise the Windows Python
-# launcher stands in. An exported function survives the scripts' own PATH.
+# launcher stands in. An exported function survives the scripts' own PATH;
+# "exec python3" in a pane skips functions, so it is a script on PATH too.
 # Scripts that put a client on a Windows console need a Windows Python of
 # tmux.exe's architecture: $WIN32_RUN_WINPYTHON, or the launcher's.
 if [ -z "$WIN32_RUN_WINPYTHON" ]; then
@@ -181,23 +182,29 @@ fi
 [ -z "$WIN32_RUN_WINPYTHON" ] ||
     WIN32_RUN_WINPYTHON=$(cygpath -u "$WIN32_RUN_WINPYTHON")
 export WIN32_RUN_WINPYTHON
+WIN32_RUN_BIN=$dir/bin
+export WIN32_RUN_BIN
+mkdir -p "$WIN32_RUN_BIN"
 if [ -n "$WIN32_RUN_PYTHON" ]; then
 	# Its own bin first: a program it forks from Git's tree belongs to the
 	# other installation, and the fork/exec handshake never completes.
-	WIN32_RUN_NATIVE=$dir/exec-native.exe
-	WIN32_RUN_PYBIN=$(dirname "$(cygpath -u "$WIN32_RUN_PYTHON")")
-	export WIN32_RUN_NATIVE WIN32_RUN_PYTHON WIN32_RUN_PYBIN
-	python3()
-	{
-		PATH="$WIN32_RUN_PYBIN:$PATH" "$WIN32_RUN_NATIVE" \
-		    "$WIN32_RUN_PYTHON" "$@"
-	}
+	cat >"$WIN32_RUN_BIN/python3" <<EOF
+#!/bin/sh
+PATH="$(dirname "$(cygpath -u "$WIN32_RUN_PYTHON")"):\$PATH"
+exec "$dir/exec-native.exe" "$WIN32_RUN_PYTHON" "\$@"
+EOF
 else
-	python3()
-	{
-		/c/Windows/py.exe -3 "$@"
-	}
+	cat >"$WIN32_RUN_BIN/python3" <<EOF
+#!/bin/sh
+exec /c/Windows/py.exe -3 "\$@"
+EOF
 fi
+chmod +x "$WIN32_RUN_BIN/python3"
+PATH=$WIN32_RUN_BIN:$PATH
+python3()
+{
+	"$WIN32_RUN_BIN/python3" "$@"
+}
 export -f python3
 
 self=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
